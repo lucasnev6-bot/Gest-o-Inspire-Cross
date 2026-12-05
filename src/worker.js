@@ -58,13 +58,30 @@ async function ensureSchema(db){
    if(!stageCols.includes('actor'))await db.prepare("ALTER TABLE stage_entries ADD COLUMN actor TEXT NOT NULL DEFAULT 'admin'").run();
    await db.prepare("CREATE TABLE IF NOT EXISTS monthly_closures(month TEXT PRIMARY KEY,student_count INTEGER NOT NULL,gross_cents INTEGER NOT NULL,received_cents INTEGER,maraci_cents INTEGER NOT NULL,carlinhos_cents INTEGER NOT NULL,internship_cents INTEGER NOT NULL,extras_cents INTEGER,notes TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'referencia',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
    await db.prepare("INSERT OR IGNORE INTO monthly_closures(month,student_count,gross_cents,received_cents,maraci_cents,carlinhos_cents,internship_cents,extras_cents,notes,status) VALUES('2026-11',47,687100,NULL,206130,42900,40000,NULL,'Referência projetada de novembro: 49 cadastros; duas Fran excluídas do faturamento. Pagamentos e extras não confirmados.','referencia')").run();
+
+   await db.prepare("CREATE TABLE IF NOT EXISTS closure_sources(month TEXT NOT NULL,source_key TEXT NOT NULL,student_count INTEGER,gross_cents INTEGER,maraci_cents INTEGER,lucas_70_cents INTEGER,received_cents INTEGER,carlinhos_cents INTEGER,internship_cents INTEGER,other_cents INTEGER,notes TEXT NOT NULL,PRIMARY KEY(month,source_key))").run();
+   const history=[
+    ['2026-06',28,485900,145770,340130,'Estimativa histórica: 28 adultos (17 2x; 8 3x; 3 4x). Lista nominal e repasses adicionais não confirmados.'],
+    ['2026-07',22,395900,118770,277130,'Estimativa histórica: 22 adultos (11 2x; 8 3x; 3 4x). Seis alunos a menos que junho. Repasses adicionais não confirmados.'],
+    ['2026-08',21,380000,114000,266000,'Estimativa histórica aproximada: 21 adultos. Frequências individuais e repasses adicionais não confirmados.'],
+    ['2026-09',35,532900,159870,373030,'Estimativa histórica: 26 adultos e 9 Kids; repasse Kids excepcional de R$ 990 e estágio R$ 400 informados como pagos. Fechamento enviado em outubro diverge R$ 54 no componente Kids: R$ 639 informado vs R$ 693 calculado. Total pessoal informado R$ 2.155,70, não conciliado com projeção.'],
+    ['2026-10',null,778100,233430,544670,'Último fechamento atualizado informado: R$ 7.781 bruto, R$ 2.334,30 Maraci, R$ 5.446,70 Lucas antes do Carlinhos. Carlinhos total R$ 830 (Kids R$ 330, estágio R$ 400, outros R$ 100 não discriminados). Quantidade final não confirmada.']
+   ];
+   for(const [month,count,gross,maraci,lucas,notes] of history){
+    await db.prepare("INSERT OR IGNORE INTO closure_sources(month,source_key,student_count,gross_cents,maraci_cents,lucas_70_cents,notes) VALUES(?,'consolidado_2026',?,?,?,?,?)").bind(month,count,gross,maraci,lucas,notes).run();
+    await db.prepare("INSERT OR IGNORE INTO monthly_closures(month,student_count,gross_cents,received_cents,maraci_cents,carlinhos_cents,internship_cents,extras_cents,notes,status) VALUES(?,?,?,NULL,?,0,0,NULL,?,'referencia')").bind(month,count??0,gross,maraci,notes).run();
+   }
+   await db.prepare("INSERT OR IGNORE INTO closure_sources(month,source_key,student_count,gross_cents,maraci_cents,lucas_70_cents,carlinhos_cents,internship_cents,notes) VALUES('2026-11','projecao_25_11',48,707000,212100,494900,42900,NULL,'Projeção de 25/11: 32 Adultos + 16 Kids. Repasse ao Carlinhos de R$ 429; resultado informado R$ 4.520 antes de estágio e extras. Superada por correção posterior do fechamento com exclusão de dois alunos.')").run();
+   await db.prepare("INSERT OR IGNORE INTO closure_sources(month,source_key,student_count,gross_cents,maraci_cents,lucas_70_cents,carlinhos_cents,internship_cents,notes) VALUES('2026-11','correcao_posterior',47,687100,206130,480970,42900,40000,'Correção posterior a 25/11: dois cadastros excluídos só da competência de novembro. Valores projetados; estágio e aulas extras pendentes de conferência.')").run();
+   await db.prepare("INSERT OR IGNORE INTO closure_sources(month,source_key,student_count,gross_cents,maraci_cents,lucas_70_cents,carlinhos_cents,internship_cents,notes) VALUES('2026-09','fechamento_maraci_13_10',35,532900,159870,373030,99000,40000,'Fechamento separado, recebido em outubro: comissão Adultos R$ 2.786,70; Kids R$ 639 anotados; total R$ 3.425,70; contribuição Maraci estágio R$ 120; a receber R$ 3.545,70; repasse Carlinhos R$ 1.390 pago; resultado Lucas informado R$ 2.155,70. Divergência Kids R$ 54: 70% de R$ 990 = R$ 693.')").run();
+
   })().catch(error=>{schemaReady=null;throw error});
  }
  await schemaReady;
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-caixa-mes-seguinte',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-historico-jun-nov',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -156,6 +173,12 @@ async function api(req,env){
   const list=await students(env,month),setting=await env.DB.prepare("SELECT value FROM settings WHERE key='internship_cents'").first();
   const stage=(await env.DB.prepare("SELECT id,date,kind,grp,start_time,end_time,note,actor FROM stage_entries WHERE substr(date,1,7)=? ORDER BY date,start_time").bind(month).all()).results;
   return j({month,receivingMonth:receivingMonth(month),dueDate:dueDate(month),students:list,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
+ }
+ if(p==='/api/history-sources'&&m==='GET'){
+  const month=u.searchParams.get('month');
+  if(!monthOk(month))return j({error:'Mês inválido'},400);
+  const rows=(await env.DB.prepare("SELECT * FROM closure_sources WHERE month=? ORDER BY source_key").bind(month).all()).results;
+  return j({month,sources:rows.map(x=>({source:x.source_key,students:x.student_count,gross:x.gross_cents===null?null:x.gross_cents/100,maraci:x.maraci_cents===null?null:x.maraci_cents/100,lucas70:x.lucas_70_cents===null?null:x.lucas_70_cents/100,notes:x.notes}))});
  }
  if(p==='/api/analytics'&&m==='GET'){
   const closures=(await env.DB.prepare("SELECT * FROM monthly_closures ORDER BY month").all()).results;

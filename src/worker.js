@@ -50,6 +50,7 @@ async function ensureSchema(db){
    const columns=(await db.prepare("PRAGMA table_info(monthly_records)").all()).results.map(x=>x.name);
    if(!columns.includes('discount_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0").run();
    if(!columns.includes('plan_price_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN plan_price_cents INTEGER NOT NULL DEFAULT 0").run();
+   await db.prepare("CREATE TABLE IF NOT EXISTS staff_invites(username TEXT PRIMARY KEY,code_hash TEXT NOT NULL,expires_at INTEGER NOT NULL)").run();
    await db.prepare("CREATE TABLE IF NOT EXISTS staff_accounts(username TEXT PRIMARY KEY,salt TEXT NOT NULL,password_hash TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
    const stageCols=(await db.prepare("PRAGMA table_info(stage_entries)").all()).results.map(x=>x.name);
    if(!stageCols.includes('actor'))await db.prepare("ALTER TABLE stage_entries ADD COLUMN actor TEXT NOT NULL DEFAULT 'admin'").run();
@@ -66,6 +67,19 @@ async function api(req,env){
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
  if(m!=='GET'&&req.headers.get('origin')&&req.headers.get('origin')!==u.origin)return j({error:'Origem não autorizada'},403);
+ if(p==='/api/staff/enroll'&&m==='POST'){
+  const b=await body(req);
+  if(!b||typeof b.code!=='string'||!/^[-_A-Za-z0-9]{20,80}$/.test(b.code)||typeof b.password!=='string'||b.password.length<10||b.password.length>128)return j({error:'Convite inválido ou senha muito curta'},400);
+  const invite=await env.DB.prepare("SELECT code_hash,expires_at FROM staff_invites WHERE username='carlinhos'").first();
+  const codeHash=await sign(env.SESSION_SECRET,'convite:'+b.code);
+  if(!invite||invite.expires_at<Date.now()||!same(codeHash,invite.code_hash))return j({error:'Convite expirado ou inválido'},403);
+  const salt=crypto.randomUUID(),hash=await hashStaff(b.password,salt);
+  await env.DB.batch([
+   env.DB.prepare("INSERT INTO staff_accounts(username,salt,password_hash,enabled) VALUES('carlinhos',?,?,1) ON CONFLICT(username) DO UPDATE SET salt=excluded.salt,password_hash=excluded.password_hash,enabled=1,updated_at=CURRENT_TIMESTAMP").bind(salt,hash),
+   env.DB.prepare("DELETE FROM staff_invites WHERE username='carlinhos'")
+  ]);
+  return j({ok:true,username:'carlinhos'});
+ }
  if(p==='/api/login'&&m==='POST'){
   const b=await body(req);
   if(!b||typeof b.password!=='string'||b.password.length>256)return j({error:'Credenciais inválidas'},401);
@@ -84,6 +98,13 @@ async function api(req,env){
  if(!role)return j({error:'Faça login'},401);
  if(p==='/api/me'&&m==='GET')return j({role});
  if(p==='/api/logout'&&m==='POST'){const response=j({ok:true});response.headers.set('set-cookie',session('',0));return response;}
+ if(p==='/api/staff/invite'&&m==='POST'){
+  if(role!=='admin')return j({error:'Acesso restrito ao administrador'},403);
+  const random=new Uint8Array(24);crypto.getRandomValues(random);
+  const code=b64(random),hash=await sign(env.SESSION_SECRET,'convite:'+code),expires=Date.now()+48*3600*1000;
+  await env.DB.prepare("INSERT INTO staff_invites(username,code_hash,expires_at) VALUES('carlinhos',?,?) ON CONFLICT(username) DO UPDATE SET code_hash=excluded.code_hash,expires_at=excluded.expires_at").bind(hash,expires).run();
+  return j({code,expiresAt:new Date(expires).toISOString(),username:'carlinhos'});
+ }
  if(p==='/api/staff/access'&&m==='GET'){
   if(role!=='admin')return j({error:'Acesso restrito ao administrador'},403);
   const account=await env.DB.prepare("SELECT username,enabled,updated_at FROM staff_accounts WHERE username='carlinhos'").first();

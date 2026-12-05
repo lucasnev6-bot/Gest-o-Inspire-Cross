@@ -11,7 +11,12 @@ async function roleOf(req,env){
  const cookie=req.headers.get('cookie')||'',token=cookie.split(';').map(s=>s.trim()).find(s=>s.startsWith('inspire_session='))?.slice(16);
  if(!token)return null;const [role,expires,signature,extra]=token.split('.');
  if(extra||!['admin','staff'].includes(role)||!/^\d+$/.test(expires)||Number(expires)<Date.now())return null;
- return same(signature,await sign(env.SESSION_SECRET,role+':'+expires))?role:null;
+ if(role==='staff'){
+  const account=await env.DB.prepare("SELECT password_hash,enabled FROM staff_accounts WHERE username='carlinhos'").first();
+  if(!account?.enabled)return null;
+  return same(signature,await sign(env.SESSION_SECRET,role+':'+expires+':'+account.password_hash))?'staff':null;
+ }
+ return same(signature,await sign(env.SESSION_SECRET,role+':'+expires))?'admin':null;
 }
 async function hashStaff(password,salt){
  const key=await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);
@@ -72,7 +77,7 @@ async function api(req,env){
    if(account&&account.enabled&&same(await hashStaff(b.password,account.salt),account.password_hash))role='staff';
   }
   if(!role)return j({error:'Senha ou usuário incorreto'},401);
-  const expiry=String(Date.now()+12*3600*1000),sig=await sign(env.SESSION_SECRET,role+':'+expiry);
+  const expiry=String(Date.now()+12*3600*1000),account=role==='staff'?await env.DB.prepare("SELECT password_hash FROM staff_accounts WHERE username='carlinhos'").first():null,sig=await sign(env.SESSION_SECRET,role+':'+expiry+(account?':'+account.password_hash:''));
   const response=j({ok:true,role});response.headers.set('set-cookie',session(role+'.'+expiry+'.'+sig,43200));return response;
  }
  const role=await roleOf(req,env);
@@ -110,7 +115,7 @@ async function api(req,env){
   if(!b||!valDate(b.date)||!slots[b.slot])return j({error:'Data ou aula inválida'},400);
   const day=new Date(b.date+'T12:00:00Z').getUTCDay();
   if(b.slot!=='extra'&&day!==2&&day!==4)return j({error:'Aulas regulares apenas às terças e quintas'},400);
-  const now=new Date().toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'});
+  const now=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   if(b.date>now)return j({error:'Não é possível marcar uma aula futura'},400);
   let added=0;
   for(const [start,end,group] of slots[b.slot]){

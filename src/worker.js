@@ -114,7 +114,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-dezembro-ponto',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-conferencia-matriculas',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -236,6 +236,17 @@ async function api(req,env){
   if(!b||!monthOk(b.month)||!Number.isInteger(b.students)||b.students<0||b.students>10000||!payment(b.gross)||!(b.received===null||payment(b.received))||!payment(b.maraci)||!payment(b.carlinhos)||!payment(b.internship)||!(b.extras===null||payment(b.extras))||!['referencia','fechado'].includes(b.status)||String(b.notes||'').length>1000)return j({error:'Fechamento inválido'},400);
   await env.DB.prepare("INSERT INTO monthly_closures(month,student_count,gross_cents,received_cents,maraci_cents,carlinhos_cents,internship_cents,extras_cents,notes,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(month) DO UPDATE SET student_count=excluded.student_count,gross_cents=excluded.gross_cents,received_cents=excluded.received_cents,maraci_cents=excluded.maraci_cents,carlinhos_cents=excluded.carlinhos_cents,internship_cents=excluded.internship_cents,extras_cents=excluded.extras_cents,notes=excluded.notes,status=excluded.status,updated_at=CURRENT_TIMESTAMP").bind(b.month,b.students,Math.round(b.gross*100),b.received===null?null:Math.round(b.received*100),Math.round(b.maraci*100),Math.round(b.carlinhos*100),Math.round(b.internship*100),b.extras===null?null:Math.round(b.extras*100),String(b.notes||''),b.status).run();
   return j({ok:true});
+ }
+ if(p==='/api/students/month-membership'&&m==='POST'){
+  const b=await body(req);
+  if(!b||!monthOk(b.month)||!Array.isArray(b.ids)||!b.ids.length||b.ids.length>500||typeof b.included!=='boolean'||b.ids.some(id=>typeof id!=='string'||!/^[a-zA-Z0-9-]{1,100}$/.test(id))||new Set(b.ids).size!==b.ids.length)return j({error:'Seleção ou mês inválido'},400);
+  const placeholders=b.ids.map(()=>'?').join(',');
+  const selected=(await env.DB.prepare('SELECT id,plan,active,archived_at FROM students WHERE id IN ('+placeholders+')').bind(...b.ids).all()).results;
+  if(selected.length!==b.ids.length)return j({error:'Algum aluno não foi encontrado. Atualize a tela.'},409);
+  if(b.included&&selected.some(s=>!s.active||s.archived_at))return j({error:'Reative matrículas arquivadas antes de incluir no mês.'},400);
+  const statements=selected.map(s=>env.DB.prepare('INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,?,?,0,0,?) ON CONFLICT(student_id,month) DO UPDATE SET included=excluded.included').bind(s.id,b.month,b.included?1:0,PRICES[s.plan]));
+  await env.DB.batch(statements);
+  return j({ok:true,updated:selected.length,month:b.month,included:b.included,historyPreserved:true});
  }
  if(p==='/api/students'&&m==='POST'){
   const b=await body(req);

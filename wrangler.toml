@@ -7,9 +7,8 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
 
-# Atualize o database_id com o ID real do banco D1 na Cloudflare.
+# Wrangler 4.45+ resolve automaticamente o banco D1 pelo nome na publicação.
 [[d1_databases]]
 binding = "DB"
 database_name = "inspire-cross-db"
-database_id = "SUBSTITUA_PELO_DATABASE_ID"
 migrations_dir = "migrations"

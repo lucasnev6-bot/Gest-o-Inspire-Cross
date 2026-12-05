@@ -1,4 +1,4 @@
-name = "inspire-cross-gestao"
+name = "gest-o-inspire-cross"
 main = "src/worker.js"
 compatibility_date = "2026-11-01"
 

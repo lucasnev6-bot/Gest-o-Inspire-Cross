@@ -3,3 +3,6 @@
 .chartlist{display:grid;gap:10px;margin:20px 0}.chartrow{display:grid;grid-template-columns:84px minmax(90px,1fr) 110px;align-items:center;gap:10px}.chartrow small{grid-column:2/4;color:#677366}.bartrack{height:17px;background:#edf2e6;border-radius:20px;overflow:hidden}.barfill{height:100%;background:linear-gradient(90deg,#7c9f21,#d7f45b);border-radius:20px}.chartrow>span{text-align:right;font-variant-numeric:tabular-nums}.tabs{overflow-x:auto;flex-wrap:nowrap;padding-bottom:5px}.tabs button{white-space:nowrap}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #6b9225;outline-offset:2px}button:disabled{opacity:.5;cursor:wait}@media(max-width:540px){main{padding:13px}.panel{padding:16px}.chartrow{grid-template-columns:65px minmax(50px,1fr) 94px;gap:7px}.chartrow small{font-size:11px}header h1{font-size:19px}}
 
 .chartrow .barfill.historical{background:#171717}.chartrow .barfill.latest{background:#cb3037}
+
+/* Resultado líquido do gestor após todos os repasses */
+.stats>.stat.net-result{border:2px solid #7b9d23;background:#f4fbe5;flex-basis:260px}.stats>.stat.net-result span{font-weight:800;color:#24421b;letter-spacing:.02em}.stats>.stat.net-result strong{font-size:clamp(27px,4vw,36px);color:#162b17}.stats>.stat.net-result small{line-height:1.45}

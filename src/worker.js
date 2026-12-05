@@ -193,7 +193,7 @@ async function api(req,env){
   let added=0;
   for(const [start,end,group] of slots[b.slot]){
    const kind=b.slot==='extra'?'extra':'presenca';
-   const existing=await env.DB.prepare("SELECT id FROM stage_entries WHERE date=? AND kind=? AND start_time=? AND actor='carlinhos'").bind(b.date,kind,start).first();
+   const existing=await env.DB.prepare("SELECT id FROM stage_entries WHERE date=? AND kind=? AND start_time=?").bind(b.date,kind,start).first();
    if(existing)continue;
    await env.DB.prepare("INSERT INTO stage_entries(id,date,kind,grp,start_time,end_time,note,actor) VALUES(?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),b.date,kind,group,start,end,'Registrado pelo professor via ponto digital','carlinhos').run();added++;
   }
@@ -278,7 +278,11 @@ async function api(req,env){
  if(p==='/api/stage'&&m==='POST'){
   const b=await body(req),time=/^([01]\d|2[0-3]):[0-5]\d$/;
   if(!b||!valDate(b.date)||!['presenca','extra','falta','reposicao'].includes(b.kind)||!nameOf(b.group)||nameOf(b.group).length>100||!time.test(b.start)||!time.test(b.end)||b.start>=b.end||String(b.note||'').length>500)return j({error:'Registro inválido'},400);
-  const id=crypto.randomUUID();await env.DB.prepare('INSERT INTO stage_entries(id,date,kind,grp,start_time,end_time,note,actor) VALUES(?,?,?,?,?,?,?,?)').bind(id,b.date,b.kind,nameOf(b.group),b.start,b.end,String(b.note||''),role==='staff'?'carlinhos':'admin').run();return j({id},201);
+  const exists=await env.DB.prepare("SELECT id FROM stage_entries WHERE date=? AND kind=? AND start_time=?").bind(b.date,b.kind,b.start).first();
+  if(exists)return j({error:'Já existe uma aula deste tipo registrada nesta data e horário. Confira o diário.'},409);
+  const id=crypto.randomUUID(),note=role==='admin'?'Lançado pelo administrador. '+String(b.note||''):String(b.note||'');
+  await env.DB.prepare('INSERT INTO stage_entries(id,date,kind,grp,start_time,end_time,note,actor) VALUES(?,?,?,?,?,?,?,?)').bind(id,b.date,b.kind,nameOf(b.group),b.start,b.end,note,'carlinhos').run();
+  return j({id},201);
  }
  const stageId=p.match(/^\/api\/stage\/([a-zA-Z0-9-]+)$/);
  if(stageId&&m==='DELETE'){await env.DB.prepare(role==='admin'?'DELETE FROM stage_entries WHERE id=?':'DELETE FROM stage_entries WHERE id=? AND actor=\'carlinhos\'').bind(stageId[1]).run();return j({ok:true});}

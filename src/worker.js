@@ -122,12 +122,21 @@ async function api(req,env){
  if(p==='/api/import'&&m==='POST'){
   const b=await body(req);
   if(!b||!Array.isArray(b.students)||b.students.length>500||!monthOk(b.month))return j({error:'Importação inválida'},400);
-  const statements=[];for(let i=0;i<b.students.length;i++){const s=b.students[i];if(!s||!nameOf(s.name)||nameOf(s.name).length>180||!hasPlan(s.plan)||typeof s.active!=='boolean'||!payment(s.paid))return j({error:'Linha inválida: '+(i+1)},400);
-   const id=crypto.randomUUID();statements.push(env.DB.prepare('INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,?)').bind(id,nameOf(s.name),s.plan,s.coach&&s.plan[0]==='K'?1:0,s.active?1:0));
-   statements.push(env.DB.prepare('INSERT INTO monthly_records(student_id,month,included,paid_cents) VALUES(?,?,?,?)').bind(id,b.month,s.included===false?0:1,Math.round(s.paid*100)));
+  const existing=(await env.DB.prepare("SELECT id,name FROM students").all()).results;
+  const known=new Set(existing.map(s=>norm(s.name))),statements=[];
+  let skipped=0;
+  for(let i=0;i<b.students.length;i++){
+   const s=b.students[i];
+   if(!s||!nameOf(s.name)||nameOf(s.name).length>180||!hasPlan(s.plan)||typeof s.active!=='boolean'||!payment(s.paid))return j({error:'Linha inválida: '+(i+1)},400);
+   const normalized=norm(s.name);
+   if(known.has(normalized)){skipped++;continue;}
+   known.add(normalized);
+   const id=crypto.randomUUID();
+   statements.push(env.DB.prepare('INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,?)').bind(id,nameOf(s.name),s.plan,s.coach&&s.plan[0]==='K'?1:0,s.active?1:0));
+   statements.push(env.DB.prepare('INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,?,?,?,0,?)').bind(id,b.month,s.included===false?0:1,Math.round(s.paid*100),PRICES[s.plan]));
   }
   if(statements.length)await env.DB.batch(statements);
-  return j({imported:b.students.length});
+  return j({imported:b.students.length-skipped,skipped});
  }
  return j({error:'Rota não encontrada'},404);
 }

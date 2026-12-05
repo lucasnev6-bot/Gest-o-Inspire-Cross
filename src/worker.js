@@ -3,6 +3,8 @@ const PRICES={A1:10000,A2:15000,A3:19900,A4:23900,K1:11000,K2:22000};
 const encoder=new TextEncoder();
 const j=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json;charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"}});
 const monthOk=s=>typeof s==='string'&&/^20\d\d-(0[1-9]|1[0-2])$/.test(s);
+const receivingMonth=month=>{const [year,m]=month.split('-').map(Number);return (m===12?year+1:year)+'-'+String(m===12?1:m+1).padStart(2,'0')};
+const dueDate=month=>receivingMonth(month)+'-10';
 const nameOf=s=>String(s??'').trim();
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 async function sign(secret,value){const key=await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return b64(await crypto.subtle.sign('HMAC',key,encoder.encode(value)));}
@@ -62,7 +64,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-carlinhos-ponto',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-caixa-mes-seguinte',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -153,7 +155,7 @@ async function api(req,env){
   if(!monthOk(month))return j({error:'Mês inválido'},400);
   const list=await students(env,month),setting=await env.DB.prepare("SELECT value FROM settings WHERE key='internship_cents'").first();
   const stage=(await env.DB.prepare("SELECT id,date,kind,grp,start_time,end_time,note,actor FROM stage_entries WHERE substr(date,1,7)=? ORDER BY date,start_time").bind(month).all()).results;
-  return j({month,students:list,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
+  return j({month,receivingMonth:receivingMonth(month),dueDate:dueDate(month),students:list,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
  }
  if(p==='/api/analytics'&&m==='GET'){
   const closures=(await env.DB.prepare("SELECT * FROM monthly_closures ORDER BY month").all()).results;
@@ -171,7 +173,7 @@ async function api(req,env){
   }
   const map=new Map(closures.map(x=>[x.month,{month:x.month,students:x.student_count,gross:x.gross_cents/100,received:x.received_cents===null?null:x.received_cents/100,maraci:x.maraci_cents/100,carlinhos:x.carlinhos_cents/100,internship:x.internship_cents/100,extras:x.extras_cents===null?null:x.extras_cents/100,notes:x.notes,status:x.status,hasRecords:false}]));
   for(const [key,row] of grouped){if(row.students===0)continue;const prev=map.get(key);if(prev&&prev.status==='fechado')continue;map.set(key,{...row,gross:row.gross/100,received:row.received/100,maraci:row.maraci/100,carlinhos:row.carlinhos/100,discounts:row.discounts/100,internship:prev?.internship??400,extras:prev?.extras??null,notes:prev?.notes??'',status:'registros',hasRecords:true});}
-  return j({months:[...map.values()].sort((a,b)=>a.month.localeCompare(b.month)),reference:'Valores em referência não são recebimentos confirmados. Para comparar, registre o fechamento de cada mês.'});
+  return j({months:[...map.values()].sort((a,b)=>a.month.localeCompare(b.month)).map(x=>({...x,receivingMonth:receivingMonth(x.month),dueDate:dueDate(x.month)})),reference:'Valores em referência não são recebimentos confirmados. Para comparar, registre o fechamento de cada mês.'});
  }
  if(p==='/api/closures'&&m==='POST'){
   const b=await body(req);

@@ -76,6 +76,36 @@ async function ensureSchema(db){
    // Preserve edits: update only untouched reference rows created by the migration.
    await db.prepare("UPDATE monthly_closures SET carlinhos_cents=99000,internship_cents=40000 WHERE month='2026-09' AND status='referencia' AND carlinhos_cents=0 AND internship_cents=0").run();
    await db.prepare("UPDATE monthly_closures SET carlinhos_cents=43000,internship_cents=40000 WHERE month='2026-10' AND status='referencia' AND carlinhos_cents=0 AND internship_cents=0").run();
+
+   // Diário de novembro recuperado da base de código do AppDeploy.
+   // Importa uma única vez; edições e exclusões posteriores não são revertidas.
+   const stageImportDone=await db.prepare("SELECT value FROM settings WHERE key='legacy_stage_nov_2026_v1'").first();
+   if(!stageImportDone){
+    const regularDays=['03','05','10','12','17','24','26'];
+    const legacy=[];
+    for(const d of regularDays){
+     legacy.push({id:'legacy-2026-11-'+d+'-1815',date:'2026-11-'+d,kind:'presenca',grp:'Apoio ao treino — 18h15',start:'18:15',end:'19:15',note:'Diário inicial recuperado do aplicativo anterior; participação informada pelo responsável, sujeita a conferência.'});
+     legacy.push({id:'legacy-2026-11-'+d+'-1915',date:'2026-11-'+d,kind:'presenca',grp:'Cross Kids — 19h15',start:'19:15',end:'20:15',note:'Diário inicial recuperado do aplicativo anterior; participação informada pelo responsável, sujeita a conferência.'});
+    }
+    legacy.push(
+     {id:'legacy-2026-11-19-falta',date:'2026-11-19',kind:'falta',grp:'Apoio 18h15 e Kids 19h15 — duas turmas',start:'',end:'',note:'Ausência em duas turmas informada no aplicativo anterior; reposição realizada em 23/11.'},
+     {id:'legacy-2026-11-23-1815',date:'2026-11-23',kind:'reposicao',grp:'Apoio ao treino — reposição',start:'18:15',end:'19:15',note:'Reposição da ausência de 19/11; horário do diário anterior.'},
+     {id:'legacy-2026-11-23-1915',date:'2026-11-23',kind:'reposicao',grp:'Cross Kids — reposição',start:'19:15',end:'20:15',note:'Reposição da ausência de 19/11; horário do diário anterior.'},
+     {id:'legacy-2026-11-13-extra',date:'2026-11-13',kind:'extra',grp:'Aula extra de sexta',start:'19:00',end:'20:00',note:'Aula extra confirmada no diário anterior; verificar pagamento.'},
+     {id:'legacy-2026-11-27-extra',date:'2026-11-27',kind:'extra',grp:'Aula extra de sexta',start:'19:00',end:'20:00',note:'Uma única aula extra confirmada no diário anterior; verificar pagamento.'}
+    );
+    const existingNovember=(await db.prepare("SELECT date,kind,start_time,actor FROM stage_entries WHERE substr(date,1,7)='2026-11'").all()).results;
+    const keys=new Set(existingNovember.map(s=>s.date+'|'+s.kind+'|'+s.start_time));
+    const inserts=[];
+    for(const s of legacy){
+     const key=s.date+'|'+s.kind+'|'+s.start;
+     if(keys.has(key))continue;
+     keys.add(key);
+     inserts.push(db.prepare("INSERT OR IGNORE INTO stage_entries(id,date,kind,grp,start_time,end_time,note,actor) VALUES(?,?,?,?,?,?,?,'carlinhos')").bind(s.id,s.date,s.kind,s.grp,s.start,s.end,s.note));
+    }
+    inserts.push(db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('legacy_stage_nov_2026_v1','imported_from_appdeploy_source')"));
+    await db.batch(inserts);
+   }
    await db.prepare("INSERT OR IGNORE INTO closure_sources(month,source_key,student_count,gross_cents,maraci_cents,lucas_70_cents,carlinhos_cents,internship_cents,notes) VALUES('2026-09','fechamento_maraci_13_10',35,532900,159870,373030,99000,40000,'Fechamento separado, recebido em outubro: comissão Adultos R$ 2.786,70; Kids R$ 639 anotados; total R$ 3.425,70; contribuição Maraci estágio R$ 120; a receber R$ 3.545,70; repasse Carlinhos R$ 1.390 pago; resultado Lucas informado R$ 2.155,70. Divergência Kids R$ 54: 70% de R$ 990 = R$ 693.')").run();
 
   })().catch(error=>{schemaReady=null;throw error});

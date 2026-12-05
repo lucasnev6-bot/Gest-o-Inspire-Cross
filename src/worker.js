@@ -13,9 +13,10 @@ async function body(req){try{return await req.json()}catch{return null}}
 const hasPlan=p=>Object.prototype.hasOwnProperty.call(PRICES,p);
 const valDate=s=>typeof s==='string'&&/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s)&&!Number.isNaN(Date.parse(s+'T12:00:00Z'))&&new Date(s+'T12:00:00Z').toISOString().slice(0,10)===s;
 const payment=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100000;
+const norm=s=>nameOf(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ');
 async function students(env,month){
- const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
- return results.map(s=>({id:s.id,name:s.name,plan:s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.included,paid:s.paid_cents/100}));
+ const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents,COALESCE(m.discount_cents,0) discount_cents,COALESCE(m.plan_price_cents,0) plan_price_cents FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
+ return results.map(s=>({id:s.id,name:s.name,plan:s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.included,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.plan]/100}));
 }
 // Inicialização idempotente do D1. Não exige acesso manual ao Console Cloudflare.
 let schemaReady;
@@ -31,13 +32,18 @@ async function ensureSchema(db){
     db.prepare("CREATE INDEX IF NOT EXISTS idx_stage_date ON stage_entries(date)"),
     db.prepare("CREATE INDEX IF NOT EXISTS idx_month_records_month ON monthly_records(month)")
    ]);
+   const columns=(await db.prepare("PRAGMA table_info(monthly_records)").all()).results.map(x=>x.name);
+   if(!columns.includes('discount_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0").run();
+   if(!columns.includes('plan_price_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN plan_price_cents INTEGER NOT NULL DEFAULT 0").run();
+   await db.prepare("CREATE TABLE IF NOT EXISTS monthly_closures(month TEXT PRIMARY KEY,student_count INTEGER NOT NULL,gross_cents INTEGER NOT NULL,received_cents INTEGER,maraci_cents INTEGER NOT NULL,carlinhos_cents INTEGER NOT NULL,internship_cents INTEGER NOT NULL,extras_cents INTEGER,notes TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'referencia',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+   await db.prepare("INSERT OR IGNORE INTO monthly_closures(month,student_count,gross_cents,received_cents,maraci_cents,carlinhos_cents,internship_cents,extras_cents,notes,status) VALUES('2026-11',47,687100,NULL,206130,42900,40000,NULL,'Referência projetada de novembro: 49 cadastros; duas Fran excluídas do faturamento. Pagamentos e extras não confirmados.','referencia')").run();
   })().catch(error=>{schemaReady=null;throw error});
  }
  await schemaReady;
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-senha-unica',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-gestao-plus',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -58,6 +64,30 @@ async function api(req,env){
   const stage=(await env.DB.prepare("SELECT id,date,kind,grp,start_time,end_time,note FROM stage_entries WHERE substr(date,1,7)=? ORDER BY date,start_time").bind(month).all()).results;
   return j({month,students:list,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note}))});
  }
+ if(p==='/api/analytics'&&m==='GET'){
+  const closures=(await env.DB.prepare("SELECT * FROM monthly_closures ORDER BY month").all()).results;
+  const monthRows=(await env.DB.prepare("SELECT r.month,s.id,s.plan,s.coach,s.active,s.archived_at,r.included,r.paid_cents,r.discount_cents,r.plan_price_cents FROM monthly_records r JOIN students s ON s.id=r.student_id ORDER BY r.month").all()).results;
+  const grouped=new Map();
+  for(const r of monthRows){
+   if(!grouped.has(r.month))grouped.set(r.month,{month:r.month,students:0,gross:0,received:0,maraci:0,carlinhos:0,discounts:0,status:'registros',hasRecords:true});
+   const o=grouped.get(r.month);
+   if(!r.included)continue;
+   const price=r.plan_price_cents>0?r.plan_price_cents:PRICES[r.plan];
+   const due=Math.max(0,price-r.discount_cents);
+   o.students++;o.gross+=due;o.received+=r.paid_cents;o.discounts+=r.discount_cents;
+   o.maraci+=Math.round(due*.3);
+   if(r.coach&&r.plan[0]==='K')o.carlinhos+=Math.round(due*.3);
+  }
+  const map=new Map(closures.map(x=>[x.month,{month:x.month,students:x.student_count,gross:x.gross_cents/100,received:x.received_cents===null?null:x.received_cents/100,maraci:x.maraci_cents/100,carlinhos:x.carlinhos_cents/100,internship:x.internship_cents/100,extras:x.extras_cents===null?null:x.extras_cents/100,notes:x.notes,status:x.status,hasRecords:false}]));
+  for(const [key,row] of grouped){if(row.students===0)continue;const prev=map.get(key);if(prev&&prev.status==='fechado')continue;map.set(key,{...row,gross:row.gross/100,received:row.received/100,maraci:row.maraci/100,carlinhos:row.carlinhos/100,discounts:row.discounts/100,internship:prev?.internship??400,extras:prev?.extras??null,notes:prev?.notes??'',status:'registros',hasRecords:true});}
+  return j({months:[...map.values()].sort((a,b)=>a.month.localeCompare(b.month)),reference:'Valores em referência não são recebimentos confirmados. Para comparar, registre o fechamento de cada mês.'});
+ }
+ if(p==='/api/closures'&&m==='POST'){
+  const b=await body(req);
+  if(!b||!monthOk(b.month)||!Number.isInteger(b.students)||b.students<0||b.students>10000||!payment(b.gross)||!(b.received===null||payment(b.received))||!payment(b.maraci)||!payment(b.carlinhos)||!payment(b.internship)||!(b.extras===null||payment(b.extras))||!['referencia','fechado'].includes(b.status)||String(b.notes||'').length>1000)return j({error:'Fechamento inválido'},400);
+  await env.DB.prepare("INSERT INTO monthly_closures(month,student_count,gross_cents,received_cents,maraci_cents,carlinhos_cents,internship_cents,extras_cents,notes,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(month) DO UPDATE SET student_count=excluded.student_count,gross_cents=excluded.gross_cents,received_cents=excluded.received_cents,maraci_cents=excluded.maraci_cents,carlinhos_cents=excluded.carlinhos_cents,internship_cents=excluded.internship_cents,extras_cents=excluded.extras_cents,notes=excluded.notes,status=excluded.status,updated_at=CURRENT_TIMESTAMP").bind(b.month,b.students,Math.round(b.gross*100),b.received===null?null:Math.round(b.received*100),Math.round(b.maraci*100),Math.round(b.carlinhos*100),Math.round(b.internship*100),b.extras===null?null:Math.round(b.extras*100),String(b.notes||''),b.status).run();
+  return j({ok:true});
+ }
  if(p==='/api/students'&&m==='POST'){
   const b=await body(req);
   if(!b||!nameOf(b.name)||nameOf(b.name).length>180||!hasPlan(b.plan))return j({error:'Aluno ou plano inválido'},400);
@@ -71,10 +101,10 @@ async function api(req,env){
   if(m==='DELETE'){await env.DB.prepare('UPDATE students SET active=0,archived_at=? WHERE id=?').bind(new Date().toISOString(),id).run();return j({ok:true,archived:true});}
   if(m==='PUT'){
    const b=await body(req);
-   if(!b||!nameOf(b.name)||nameOf(b.name).length>180||!hasPlan(b.plan)||typeof b.active!=='boolean'||typeof b.included!=='boolean'||!monthOk(b.month)||!payment(b.paid))return j({error:'Dados inválidos'},400);
+   if(!b||!nameOf(b.name)||nameOf(b.name).length>180||!hasPlan(b.plan)||typeof b.active!=='boolean'||typeof b.included!=='boolean'||!monthOk(b.month)||!payment(b.paid)||!payment(b.discount)||b.discount>PRICES[b.plan]/100)return j({error:'Dados inválidos'},400);
    const change=[
     env.DB.prepare('UPDATE students SET name=?,plan=?,coach=?,active=? WHERE id=?').bind(nameOf(b.name),b.plan,b.coach&&b.plan[0]==='K'?1:0,b.active?1:0,id),
-    env.DB.prepare('INSERT INTO monthly_records(student_id,month,included,paid_cents) VALUES(?,?,?,?) ON CONFLICT(student_id,month) DO UPDATE SET included=excluded.included,paid_cents=excluded.paid_cents').bind(id,b.month,b.included?1:0,Math.round(b.paid*100))
+    env.DB.prepare('INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,?,?,?,?,?) ON CONFLICT(student_id,month) DO UPDATE SET included=excluded.included,paid_cents=excluded.paid_cents,discount_cents=excluded.discount_cents,plan_price_cents=excluded.plan_price_cents').bind(id,b.month,b.included?1:0,Math.round(b.paid*100),Math.round(b.discount*100),PRICES[b.plan])
    ];await env.DB.batch(change);return j({ok:true});
   }
  }

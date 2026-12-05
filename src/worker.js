@@ -17,10 +17,29 @@ async function students(env,month){
  const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
  return results.map(s=>({id:s.id,name:s.name,plan:s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.included,paid:s.paid_cents/100}));
 }
+// Inicialização idempotente do D1. Não exige acesso manual ao Console Cloudflare.
+let schemaReady;
+async function ensureSchema(db){
+ if(!schemaReady){
+  schemaReady=(async()=>{
+   await db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS students(id TEXT PRIMARY KEY,name TEXT NOT NULL,plan TEXT NOT NULL CHECK(plan IN ('A1','A2','A3','A4','K1','K2')),coach INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,archived_at TEXT)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS monthly_records(student_id TEXT NOT NULL REFERENCES students(id),month TEXT NOT NULL,included INTEGER NOT NULL DEFAULT 1,paid_cents INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(student_id,month))"),
+    db.prepare("CREATE TABLE IF NOT EXISTS stage_entries(id TEXT PRIMARY KEY,date TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('presenca','extra','falta','reposicao')),grp TEXT NOT NULL,start_time TEXT NOT NULL,end_time TEXT NOT NULL,note TEXT NOT NULL DEFAULT '')"),
+    db.prepare("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)"),
+    db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('internship_cents','40000')"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_stage_date ON stage_entries(date)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_month_records_month ON monthly_records(month)")
+   ]);
+  })().catch(error=>{schemaReady=null;throw error});
+ }
+ await schemaReady;
+}
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-d1-fixed',databaseBinding:!!env.DB,loginConfigured:!!(env.ADMIN_EMAIL&&env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-d1-fixed',databaseBinding:!!env.DB,automaticDatabaseSetup:true,loginConfigured:!!(env.ADMIN_EMAIL&&env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  if(!env.DB||!env.ADMIN_EMAIL||!env.ADMIN_PASSWORD||!env.SESSION_SECRET||env.SESSION_SECRET.length<32)return j({error:'Configuração inicial pendente: D1 e segredos de administrador.'},503);
+ await ensureSchema(env.DB);
  if(m!=='GET'&&req.headers.get('origin')&&req.headers.get('origin')!==u.origin)return j({error:'Origem não autorizada'},403);
  if(p==='/api/login'&&m==='POST'){
   const b=await body(req);

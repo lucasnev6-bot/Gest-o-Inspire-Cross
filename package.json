@@ -1,0 +1,14 @@
+{
+  "name": "inspire-cross-gestao",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:local": "wrangler d1 migrations apply inspire-cross-db --local",
+    "db:remote": "wrangler d1 migrations apply inspire-cross-db --remote"
+  },
+  "devDependencies": {
+    "wrangler": "^4.45.0"
+  }
+}

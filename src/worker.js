@@ -33,7 +33,7 @@ const payment=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100000;
 const norm=s=>nameOf(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ');
 async function students(env,month){
  const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents,COALESCE(m.discount_cents,0) discount_cents,COALESCE(m.plan_price_cents,0) plan_price_cents,CASE WHEN m.student_id IS NULL THEN 0 ELSE 1 END has_month_record FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
- return results.map(s=>({id:s.id,name:s.name,plan:s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.has_month_record?(!!s.included):(month>='2026-11'&&!!s.active),hasMonthRecord:!!s.has_month_record,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.plan]/100}));
+ return results.map(s=>({id:s.id,name:s.name,plan:s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.has_month_record&&!!s.included,hasMonthRecord:!!s.has_month_record,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.plan]/100}));
 }
 // Inicialização idempotente do D1. Não exige acesso manual ao Console Cloudflare.
 let schemaReady;
@@ -84,7 +84,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-mes-correto',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-dezembro-ponto',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -209,8 +209,13 @@ async function api(req,env){
  }
  if(p==='/api/students'&&m==='POST'){
   const b=await body(req);
-  if(!b||!nameOf(b.name)||nameOf(b.name).length>180||!hasPlan(b.plan))return j({error:'Aluno ou plano inválido'},400);
-  const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,1)").bind(id,nameOf(b.name),b.plan,b.coach&&b.plan[0]==='K'?1:0).run();return j({id},201);
+  if(!b||!nameOf(b.name)||nameOf(b.name).length>180||!hasPlan(b.plan)||!monthOk(b.month))return j({error:'Aluno, plano ou mês inválido'},400);
+  const id=crypto.randomUUID();
+  await env.DB.batch([
+   env.DB.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,1)").bind(id,nameOf(b.name),b.plan,b.coach&&b.plan[0]==='K'?1:0),
+   env.DB.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,?,1,0,0,?)").bind(id,b.month,PRICES[b.plan])
+  ]);
+  return j({id},201);
  }
  const purge=p.match(/^\/api\/students\/([a-zA-Z0-9-]+)\/purge$/);
  if(purge&&m==='DELETE'){

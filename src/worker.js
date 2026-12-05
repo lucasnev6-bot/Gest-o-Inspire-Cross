@@ -15,7 +15,7 @@ const valDate=s=>typeof s==='string'&&/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[
 const payment=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100000;
 async function students(env,month){
  const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
- return results.map(s=>({id:s.id,name:s.name,plan:s.plan,coach:!!s.coach,active:!!s.active,archived:!!s.archived_at,included:!!s.included,paid:s.paid_cents/100}));
+ return results.map(s=>({id:s.id,name:s.name,plan:s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.included,paid:s.paid_cents/100}));
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;

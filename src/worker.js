@@ -37,7 +37,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-d1-fixed',databaseBinding:!!env.DB,automaticDatabaseSetup:true,loginConfigured:!!(env.ADMIN_EMAIL&&env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-d1-fixed',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_EMAIL&&env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_EMAIL?'ADMIN_EMAIL':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);

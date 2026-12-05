@@ -7,8 +7,9 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
 
-# Wrangler 4.45+ resolve automaticamente o banco D1 pelo nome na publicação.
+# Banco D1 existente na conta Cloudflare (ID conferido no endereço do painel).
 [[d1_databases]]
 binding = "DB"
 database_name = "inspire-cross-db"
+database_id = "c7483e61-9a14-4451-b86c-37eeea521cec"
 migrations_dir = "migrations"

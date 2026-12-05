@@ -39,7 +39,7 @@ async function load(){
 }
 const included=()=>state.students.filter(s=>s.active&&s.included);
 function coachPayroll(entries,fixed=400){
- const rows=entries.filter(s=>s.actor==='carlinhos'),dur=s=>{if(!s.start||!s.end||s.kind==='falta')return 0;const a=s.start.split(':').map(Number),b=s.end.split(':').map(Number);return Math.max(0,((b[0]*60+b[1])-(a[0]*60+a[1]))/60)};
+ const rows=entries.filter(s=>s.actor==='carlinhos'||s.actor==='admin'),dur=s=>{if(!s.start||!s.end||s.kind==='falta')return 0;const a=s.start.split(':').map(Number),b=s.end.split(':').map(Number);return Math.max(0,((b[0]*60+b[1])-(a[0]*60+a[1]))/60)};
  const regularHours=rows.filter(s=>s.kind==='presenca'||s.kind==='reposicao').reduce((n,s)=>n+dur(s),0);
  const designatedExtraHours=rows.filter(s=>s.kind==='extra').reduce((n,s)=>n+dur(s),0);
  const rate=20,regularPay=Math.min(fixed,regularHours*rate),transport=Math.max(0,fixed-regularPay);

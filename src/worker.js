@@ -7,7 +7,17 @@ const nameOf=s=>String(s??'').trim();
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 async function sign(secret,value){const key=await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return b64(await crypto.subtle.sign('HMAC',key,encoder.encode(value)));}
 function same(a,b){a=String(a||'');b=String(b||'');let mismatch=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)mismatch|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return mismatch===0;}
-async function loggedIn(req,env){const cookie=req.headers.get('cookie')||'';const token=cookie.split(';').map(s=>s.trim()).find(s=>s.startsWith('inspire_session='))?.slice(16);if(!token)return false;const [expires,signature,rest]=token.split('.');if(rest||!/^\d+$/.test(expires)||Number(expires)<Date.now())return false;return same(signature,await sign(env.SESSION_SECRET,'admin:'+expires));}
+async function roleOf(req,env){
+ const cookie=req.headers.get('cookie')||'',token=cookie.split(';').map(s=>s.trim()).find(s=>s.startsWith('inspire_session='))?.slice(16);
+ if(!token)return null;const [role,expires,signature,extra]=token.split('.');
+ if(extra||!['admin','staff'].includes(role)||!/^\d+$/.test(expires)||Number(expires)<Date.now())return null;
+ return same(signature,await sign(env.SESSION_SECRET,role+':'+expires))?role:null;
+}
+async function hashStaff(password,salt){
+ const key=await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);
+ const hash=await crypto.subtle.deriveBits({name:'PBKDF2',salt:encoder.encode(salt),iterations:120000,hash:'SHA-256'},key,256);
+ return b64(hash);
+}
 function session(value,age){return `inspire_session=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`;}
 async function body(req){try{return await req.json()}catch{return null}}
 const hasPlan=p=>Object.prototype.hasOwnProperty.call(PRICES,p);
@@ -35,6 +45,9 @@ async function ensureSchema(db){
    const columns=(await db.prepare("PRAGMA table_info(monthly_records)").all()).results.map(x=>x.name);
    if(!columns.includes('discount_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0").run();
    if(!columns.includes('plan_price_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN plan_price_cents INTEGER NOT NULL DEFAULT 0").run();
+   await db.prepare("CREATE TABLE IF NOT EXISTS staff_accounts(username TEXT PRIMARY KEY,salt TEXT NOT NULL,password_hash TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+   const stageCols=(await db.prepare("PRAGMA table_info(stage_entries)").all()).results.map(x=>x.name);
+   if(!stageCols.includes('actor'))await db.prepare("ALTER TABLE stage_entries ADD COLUMN actor TEXT NOT NULL DEFAULT 'admin'").run();
    await db.prepare("CREATE TABLE IF NOT EXISTS monthly_closures(month TEXT PRIMARY KEY,student_count INTEGER NOT NULL,gross_cents INTEGER NOT NULL,received_cents INTEGER,maraci_cents INTEGER NOT NULL,carlinhos_cents INTEGER NOT NULL,internship_cents INTEGER NOT NULL,extras_cents INTEGER,notes TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'referencia',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
    await db.prepare("INSERT OR IGNORE INTO monthly_closures(month,student_count,gross_cents,received_cents,maraci_cents,carlinhos_cents,internship_cents,extras_cents,notes,status) VALUES('2026-11',47,687100,NULL,206130,42900,40000,NULL,'Referência projetada de novembro: 49 cadastros; duas Fran excluídas do faturamento. Pagamentos e extras não confirmados.','referencia')").run();
   })().catch(error=>{schemaReady=null;throw error});
@@ -43,26 +56,78 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-gestao-plus',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-carlinhos-ponto',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
  if(m!=='GET'&&req.headers.get('origin')&&req.headers.get('origin')!==u.origin)return j({error:'Origem não autorizada'},403);
  if(p==='/api/login'&&m==='POST'){
   const b=await body(req);
-  if(!b||typeof b.password!=='string'||!same(b.password,env.ADMIN_PASSWORD))return j({error:'Senha incorreta'},401);
-  const expiry=String(Date.now()+12*3600*1000),sig=await sign(env.SESSION_SECRET,'admin:'+expiry);
-  const response=j({ok:true});response.headers.set('set-cookie',session(expiry+'.'+sig,43200));return response;
+  if(!b||typeof b.password!=='string'||b.password.length>256)return j({error:'Credenciais inválidas'},401);
+  const username=nameOf(b.username).toLowerCase(),admin=!username;
+  let role=null;
+  if(admin&&same(b.password,env.ADMIN_PASSWORD))role='admin';
+  if(username==='carlinhos'){
+   const account=await env.DB.prepare("SELECT salt,password_hash,enabled FROM staff_accounts WHERE username='carlinhos'").first();
+   if(account&&account.enabled&&same(await hashStaff(b.password,account.salt),account.password_hash))role='staff';
+  }
+  if(!role)return j({error:'Senha ou usuário incorreto'},401);
+  const expiry=String(Date.now()+12*3600*1000),sig=await sign(env.SESSION_SECRET,role+':'+expiry);
+  const response=j({ok:true,role});response.headers.set('set-cookie',session(role+'.'+expiry+'.'+sig,43200));return response;
  }
- if(!await loggedIn(req,env))return j({error:'Faça login'},401);
- if(p==='/api/me')return j({role:'owner'});
+ const role=await roleOf(req,env);
+ if(!role)return j({error:'Faça login'},401);
+ if(p==='/api/me'&&m==='GET')return j({role});
  if(p==='/api/logout'&&m==='POST'){const response=j({ok:true});response.headers.set('set-cookie',session('',0));return response;}
+ if(p==='/api/staff/access'&&m==='GET'){
+  if(role!=='admin')return j({error:'Acesso restrito ao administrador'},403);
+  const account=await env.DB.prepare("SELECT username,enabled,updated_at FROM staff_accounts WHERE username='carlinhos'").first();
+  return j({configured:!!account,enabled:!!account?.enabled,username:'carlinhos'});
+ }
+ if(p==='/api/staff/access'&&m==='POST'){
+  if(role!=='admin')return j({error:'Acesso restrito ao administrador'},403);
+  const b=await body(req);
+  if(!b||typeof b.password!=='string'||b.password.length<10||b.password.length>128)return j({error:'Escolha senha de 10 a 128 caracteres'},400);
+  const salt=crypto.randomUUID(),hash=await hashStaff(b.password,salt);
+  await env.DB.prepare("INSERT INTO staff_accounts(username,salt,password_hash,enabled) VALUES('carlinhos',?,?,1) ON CONFLICT(username) DO UPDATE SET salt=excluded.salt,password_hash=excluded.password_hash,enabled=1,updated_at=CURRENT_TIMESTAMP").bind(salt,hash).run();
+  return j({ok:true,username:'carlinhos'});
+ }
+ if(p==='/api/staff/access'&&m==='DELETE'){
+  if(role!=='admin')return j({error:'Acesso restrito ao administrador'},403);
+  await env.DB.prepare("UPDATE staff_accounts SET enabled=0,updated_at=CURRENT_TIMESTAMP WHERE username='carlinhos'").run();return j({ok:true});
+ }
+ if(p==='/api/staff/stage'&&m==='GET'){
+  const month=u.searchParams.get('month')||new Date().toISOString().slice(0,7);
+  if(!monthOk(month))return j({error:'Mês inválido'},400);
+  const query=role==='admin'?"SELECT id,date,kind,grp,start_time,end_time,note,actor FROM stage_entries WHERE substr(date,1,7)=? ORDER BY date,start_time":"SELECT id,date,kind,grp,start_time,end_time,note,actor FROM stage_entries WHERE substr(date,1,7)=? AND actor='carlinhos' ORDER BY date,start_time";
+  const items=(await env.DB.prepare(query).bind(month).all()).results;
+  return j({items:items.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
+ }
+ // Ponto rápido: apenas aulas regulares (terça/quinta) ou extras, sem duplicar lançamentos.
+ if(p==='/api/staff/quick'&&m==='POST'){
+  if(role!=='staff')return j({error:'Acesso exclusivo do professor'},403);
+  const b=await body(req),slots={primeira:[['18:15','19:15','Apoio ao treino']],segunda:[['19:15','20:15','Cross Kids']],duas:[['18:15','19:15','Apoio ao treino'],['19:15','20:15','Cross Kids']],extra:[['19:00','20:00','Aula extra']]};
+  if(!b||!valDate(b.date)||!slots[b.slot])return j({error:'Data ou aula inválida'},400);
+  const day=new Date(b.date+'T12:00:00Z').getUTCDay();
+  if(b.slot!=='extra'&&day!==2&&day!==4)return j({error:'Aulas regulares apenas às terças e quintas'},400);
+  const now=new Date().toLocaleDateString('en-CA',{timeZone:'America/Sao_Paulo'});
+  if(b.date>now)return j({error:'Não é possível marcar uma aula futura'},400);
+  let added=0;
+  for(const [start,end,group] of slots[b.slot]){
+   const kind=b.slot==='extra'?'extra':'presenca';
+   const existing=await env.DB.prepare("SELECT id FROM stage_entries WHERE date=? AND kind=? AND start_time=? AND actor='carlinhos'").bind(b.date,kind,start).first();
+   if(existing)continue;
+   await env.DB.prepare("INSERT INTO stage_entries(id,date,kind,grp,start_time,end_time,note,actor) VALUES(?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),b.date,kind,group,start,end,'Registrado pelo professor via ponto digital','carlinhos').run();added++;
+  }
+  return j({added});
+ }
+ if(role!=='admin'&&p!=='/api/stage'&&!p.match(/^\/api\/stage\/[a-zA-Z0-9-]+$/))return j({error:'Acesso restrito ao administrador'},403);
  if(p==='/api/state'&&m==='GET'){
   const month=u.searchParams.get('month')||new Date().toISOString().slice(0,7);
   if(!monthOk(month))return j({error:'Mês inválido'},400);
   const list=await students(env,month),setting=await env.DB.prepare("SELECT value FROM settings WHERE key='internship_cents'").first();
-  const stage=(await env.DB.prepare("SELECT id,date,kind,grp,start_time,end_time,note FROM stage_entries WHERE substr(date,1,7)=? ORDER BY date,start_time").bind(month).all()).results;
-  return j({month,students:list,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note}))});
+  const stage=(await env.DB.prepare("SELECT id,date,kind,grp,start_time,end_time,note,actor FROM stage_entries WHERE substr(date,1,7)=? ORDER BY date,start_time").bind(month).all()).results;
+  return j({month,students:list,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
  }
  if(p==='/api/analytics'&&m==='GET'){
   const closures=(await env.DB.prepare("SELECT * FROM monthly_closures ORDER BY month").all()).results;
@@ -115,10 +180,16 @@ async function api(req,env){
  if(p==='/api/stage'&&m==='POST'){
   const b=await body(req),time=/^([01]\d|2[0-3]):[0-5]\d$/;
   if(!b||!valDate(b.date)||!['presenca','extra','falta','reposicao'].includes(b.kind)||!nameOf(b.group)||nameOf(b.group).length>100||!time.test(b.start)||!time.test(b.end)||b.start>=b.end||String(b.note||'').length>500)return j({error:'Registro inválido'},400);
-  const id=crypto.randomUUID();await env.DB.prepare('INSERT INTO stage_entries(id,date,kind,grp,start_time,end_time,note) VALUES(?,?,?,?,?,?,?)').bind(id,b.date,b.kind,nameOf(b.group),b.start,b.end,String(b.note||'')).run();return j({id},201);
+  const id=crypto.randomUUID();await env.DB.prepare('INSERT INTO stage_entries(id,date,kind,grp,start_time,end_time,note,actor) VALUES(?,?,?,?,?,?,?,?)').bind(id,b.date,b.kind,nameOf(b.group),b.start,b.end,String(b.note||''),role==='staff'?'carlinhos':'admin').run();return j({id},201);
  }
  const stageId=p.match(/^\/api\/stage\/([a-zA-Z0-9-]+)$/);
- if(stageId&&m==='DELETE'){await env.DB.prepare('DELETE FROM stage_entries WHERE id=?').bind(stageId[1]).run();return j({ok:true});}
+ if(stageId&&m==='DELETE'){await env.DB.prepare(role==='admin'?'DELETE FROM stage_entries WHERE id=?':'DELETE FROM stage_entries WHERE id=? AND actor=\'carlinhos\'').bind(stageId[1]).run();return j({ok:true});}
+ if(stageId&&m==='PUT'){
+  if(role!=='admin')return j({error:'Acesso restrito'},403);
+  const b=await body(req),time=/^([01]\d|2[0-3]):[0-5]\d$/;
+  if(!b||!valDate(b.date)||!['presenca','extra','falta','reposicao'].includes(b.kind)||!nameOf(b.group)||!time.test(b.start)||!time.test(b.end)||b.end<=b.start||String(b.note||'').length>500)return j({error:'Registro inválido'},400);
+  await env.DB.prepare("UPDATE stage_entries SET date=?,kind=?,grp=?,start_time=?,end_time=?,note=? WHERE id=?").bind(b.date,b.kind,nameOf(b.group),b.start,b.end,String(b.note||''),stageId[1]).run();return j({ok:true});
+ }
  if(p==='/api/import'&&m==='POST'){
   const b=await body(req);
   if(!b||!Array.isArray(b.students)||b.students.length>500||!monthOk(b.month))return j({error:'Importação inválida'},400);

@@ -32,8 +32,8 @@ const valDate=s=>typeof s==='string'&&/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[
 const payment=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100000;
 const norm=s=>nameOf(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ');
 async function students(env,month){
- const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents,COALESCE(m.discount_cents,0) discount_cents,COALESCE(m.plan_price_cents,0) plan_price_cents FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
- return results.map(s=>({id:s.id,name:s.name,plan:s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.included,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.plan]/100}));
+ const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents,COALESCE(m.discount_cents,0) discount_cents,COALESCE(m.plan_price_cents,0) plan_price_cents,CASE WHEN m.student_id IS NULL THEN 0 ELSE 1 END has_month_record FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
+ return results.map(s=>({id:s.id,name:s.name,plan:s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.has_month_record?(!!s.included):(month>='2026-11'&&!!s.active),hasMonthRecord:!!s.has_month_record,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.plan]/100}));
 }
 // Inicialização idempotente do D1. Não exige acesso manual ao Console Cloudflare.
 let schemaReady;
@@ -84,7 +84,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-historico-jun-nov',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-mes-correto',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -173,9 +173,9 @@ async function api(req,env){
  if(p==='/api/state'&&m==='GET'){
   const month=u.searchParams.get('month')||new Date().toISOString().slice(0,7);
   if(!monthOk(month))return j({error:'Mês inválido'},400);
-  const list=await students(env,month),setting=await env.DB.prepare("SELECT value FROM settings WHERE key='internship_cents'").first();
+  const list=await students(env,month),setting=await env.DB.prepare("SELECT value FROM settings WHERE key='internship_cents'").first(),closure=await env.DB.prepare('SELECT * FROM monthly_closures WHERE month=?').bind(month).first();
   const stage=(await env.DB.prepare("SELECT id,date,kind,grp,start_time,end_time,note,actor FROM stage_entries WHERE substr(date,1,7)=? ORDER BY date,start_time").bind(month).all()).results;
-  return j({month,receivingMonth:receivingMonth(month),dueDate:dueDate(month),students:list,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
+  return j({month,receivingMonth:receivingMonth(month),dueDate:dueDate(month),students:list,closure:closure?{month:closure.month,students:closure.month==='2026-10'&&closure.student_count===0?null:closure.student_count,gross:closure.gross_cents/100,received:closure.received_cents===null?null:closure.received_cents/100,maraci:closure.maraci_cents/100,carlinhos:closure.carlinhos_cents/100,internship:closure.internship_cents/100,extras:closure.extras_cents===null?null:closure.extras_cents/100,status:closure.status,notes:closure.notes}:null,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
  }
  if(p==='/api/history-sources'&&m==='GET'){
   const month=u.searchParams.get('month');
@@ -198,7 +198,7 @@ async function api(req,env){
    if(r.coach&&r.plan[0]==='K')o.carlinhos+=Math.round(due*.3);
   }
   const map=new Map(closures.map(x=>[x.month,{month:x.month,students:x.month==='2026-10'&&x.student_count===0?null:x.student_count,gross:x.gross_cents/100,received:x.received_cents===null?null:x.received_cents/100,maraci:x.maraci_cents/100,carlinhos:x.carlinhos_cents/100,internship:x.internship_cents/100,extras:x.extras_cents===null?null:x.extras_cents/100,notes:x.notes,status:x.status,hasRecords:false}]));
-  for(const [key,row] of grouped){if(row.students===0)continue;const prev=map.get(key);if(prev&&prev.status==='fechado')continue;map.set(key,{...row,gross:row.gross/100,received:row.received/100,maraci:row.maraci/100,carlinhos:row.carlinhos/100,discounts:row.discounts/100,internship:prev?.internship??400,extras:prev?.extras??null,notes:prev?.notes??'',status:'registros',hasRecords:true});}
+  for(const [key,row] of grouped){if(row.students===0)continue;const prev=map.get(key);if(prev)continue;map.set(key,{...row,gross:row.gross/100,received:row.received/100,maraci:row.maraci/100,carlinhos:row.carlinhos/100,discounts:row.discounts/100,internship:prev?.internship??400,extras:prev?.extras??null,notes:prev?.notes??'',status:'registros',hasRecords:true});}
   return j({months:[...map.values()].sort((a,b)=>a.month.localeCompare(b.month)).map(x=>({...x,receivingMonth:receivingMonth(x.month),dueDate:dueDate(x.month)})),reference:'Valores em referência não são recebimentos confirmados. Para comparar, registre o fechamento de cada mês.'});
  }
  if(p==='/api/closures'&&m==='POST'){

@@ -184,6 +184,15 @@ async function api(req,env){
   if(!b||!nameOf(b.name)||nameOf(b.name).length>180||!hasPlan(b.plan))return j({error:'Aluno ou plano inválido'},400);
   const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,1)").bind(id,nameOf(b.name),b.plan,b.coach&&b.plan[0]==='K'?1:0).run();return j({id},201);
  }
+ const purge=p.match(/^\/api\/students\/([a-zA-Z0-9-]+)\/purge$/);
+ if(purge&&m==='DELETE'){
+  const b=await body(req);
+  if(!b||b.confirm!=='EXCLUIR')return j({error:'Confirmação obrigatória'},400);
+  const archived=await env.DB.prepare("SELECT id,active FROM students WHERE id=?").bind(purge[1]).first();
+  if(!archived||archived.active)return j({error:'Arquive antes de excluir definitivamente'},400);
+  await env.DB.batch([env.DB.prepare("DELETE FROM monthly_records WHERE student_id=?").bind(purge[1]),env.DB.prepare("DELETE FROM students WHERE id=?").bind(purge[1])]);
+  return j({ok:true,deleted:true});
+ }
  const pathStudent=p.match(/^\/api\/students\/([a-zA-Z0-9-]+)(?:\/(restore))?$/);
  if(pathStudent){
   const id=pathStudent[1],existing=await env.DB.prepare('SELECT id FROM students WHERE id=?').bind(id).first();
@@ -211,10 +220,9 @@ async function api(req,env){
  const stageId=p.match(/^\/api\/stage\/([a-zA-Z0-9-]+)$/);
  if(stageId&&m==='DELETE'){await env.DB.prepare(role==='admin'?'DELETE FROM stage_entries WHERE id=?':'DELETE FROM stage_entries WHERE id=? AND actor=\'carlinhos\'').bind(stageId[1]).run();return j({ok:true});}
  if(stageId&&m==='PUT'){
-  if(role!=='admin')return j({error:'Acesso restrito'},403);
   const b=await body(req),time=/^([01]\d|2[0-3]):[0-5]\d$/;
   if(!b||!valDate(b.date)||!['presenca','extra','falta','reposicao'].includes(b.kind)||!nameOf(b.group)||!time.test(b.start)||!time.test(b.end)||b.end<=b.start||String(b.note||'').length>500)return j({error:'Registro inválido'},400);
-  await env.DB.prepare("UPDATE stage_entries SET date=?,kind=?,grp=?,start_time=?,end_time=?,note=? WHERE id=?").bind(b.date,b.kind,nameOf(b.group),b.start,b.end,String(b.note||''),stageId[1]).run();return j({ok:true});
+  await env.DB.prepare(role==='admin'?"UPDATE stage_entries SET date=?,kind=?,grp=?,start_time=?,end_time=?,note=? WHERE id=?":"UPDATE stage_entries SET date=?,kind=?,grp=?,start_time=?,end_time=?,note=? WHERE id=? AND actor='carlinhos'").bind(b.date,b.kind,nameOf(b.group),b.start,b.end,String(b.note||''),stageId[1]).run();return j({ok:true});
  }
  if(p==='/api/import'&&m==='POST'){
   const b=await body(req);

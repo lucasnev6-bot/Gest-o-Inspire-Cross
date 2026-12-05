@@ -73,6 +73,9 @@ async function ensureSchema(db){
    }
    await db.prepare("INSERT OR IGNORE INTO closure_sources(month,source_key,student_count,gross_cents,maraci_cents,lucas_70_cents,carlinhos_cents,internship_cents,notes) VALUES('2026-11','projecao_25_11',48,707000,212100,494900,42900,NULL,'Projeção de 25/11: 32 Adultos + 16 Kids. Repasse ao Carlinhos de R$ 429; resultado informado R$ 4.520 antes de estágio e extras. Superada por correção posterior do fechamento com exclusão de dois alunos.')").run();
    await db.prepare("INSERT OR IGNORE INTO closure_sources(month,source_key,student_count,gross_cents,maraci_cents,lucas_70_cents,carlinhos_cents,internship_cents,notes) VALUES('2026-11','correcao_posterior',47,687100,206130,480970,42900,40000,'Correção posterior a 25/11: dois cadastros excluídos só da competência de novembro. Valores projetados; estágio e aulas extras pendentes de conferência.')").run();
+   // Preserve edits: update only untouched reference rows created by the migration.
+   await db.prepare("UPDATE monthly_closures SET carlinhos_cents=99000,internship_cents=40000 WHERE month='2026-09' AND status='referencia' AND carlinhos_cents=0 AND internship_cents=0").run();
+   await db.prepare("UPDATE monthly_closures SET carlinhos_cents=43000,internship_cents=40000 WHERE month='2026-10' AND status='referencia' AND carlinhos_cents=0 AND internship_cents=0").run();
    await db.prepare("INSERT OR IGNORE INTO closure_sources(month,source_key,student_count,gross_cents,maraci_cents,lucas_70_cents,carlinhos_cents,internship_cents,notes) VALUES('2026-09','fechamento_maraci_13_10',35,532900,159870,373030,99000,40000,'Fechamento separado, recebido em outubro: comissão Adultos R$ 2.786,70; Kids R$ 639 anotados; total R$ 3.425,70; contribuição Maraci estágio R$ 120; a receber R$ 3.545,70; repasse Carlinhos R$ 1.390 pago; resultado Lucas informado R$ 2.155,70. Divergência Kids R$ 54: 70% de R$ 990 = R$ 693.')").run();
 
   })().catch(error=>{schemaReady=null;throw error});
@@ -194,7 +197,7 @@ async function api(req,env){
    o.maraci+=Math.round(due*.3);
    if(r.coach&&r.plan[0]==='K')o.carlinhos+=Math.round(due*.3);
   }
-  const map=new Map(closures.map(x=>[x.month,{month:x.month,students:x.student_count,gross:x.gross_cents/100,received:x.received_cents===null?null:x.received_cents/100,maraci:x.maraci_cents/100,carlinhos:x.carlinhos_cents/100,internship:x.internship_cents/100,extras:x.extras_cents===null?null:x.extras_cents/100,notes:x.notes,status:x.status,hasRecords:false}]));
+  const map=new Map(closures.map(x=>[x.month,{month:x.month,students:x.month==='2026-10'&&x.student_count===0?null:x.student_count,gross:x.gross_cents/100,received:x.received_cents===null?null:x.received_cents/100,maraci:x.maraci_cents/100,carlinhos:x.carlinhos_cents/100,internship:x.internship_cents/100,extras:x.extras_cents===null?null:x.extras_cents/100,notes:x.notes,status:x.status,hasRecords:false}]));
   for(const [key,row] of grouped){if(row.students===0)continue;const prev=map.get(key);if(prev&&prev.status==='fechado')continue;map.set(key,{...row,gross:row.gross/100,received:row.received/100,maraci:row.maraci/100,carlinhos:row.carlinhos/100,discounts:row.discounts/100,internship:prev?.internship??400,extras:prev?.extras??null,notes:prev?.notes??'',status:'registros',hasRecords:true});}
   return j({months:[...map.values()].sort((a,b)=>a.month.localeCompare(b.month)).map(x=>({...x,receivingMonth:receivingMonth(x.month),dueDate:dueDate(x.month)})),reference:'Valores em referência não são recebimentos confirmados. Para comparar, registre o fechamento de cada mês.'});
  }

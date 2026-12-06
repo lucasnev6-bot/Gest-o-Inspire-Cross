@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Inspire Cross Gestão">
+<defs><linearGradient id="b" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#00378b"/><stop offset=".52" stop-color="#1173f2"/><stop offset="1" stop-color="#001d59"/></linearGradient><linearGradient id="m" x1="0" x2="1"><stop stop-color="#bddfff"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#b5d3fa"/></linearGradient></defs>
+<rect width="512" height="512" rx="100" fill="url(#b)"/><rect x="24" y="24" width="464" height="464" rx="86" fill="none" stroke="#79c9ff" stroke-opacity=".65" stroke-width="6"/>
+<path d="M256 58 405 116 405 297Q390 395 256 454 122 395 107 297V116Z" fill="#00307a" fill-opacity=".65" stroke="#75c5ff" stroke-width="9"/>
+<path d="M160 192h192" stroke="#eaf6ff" stroke-width="18" stroke-linecap="round"/>
+<g fill="url(#m)"><rect x="87" y="150" width="24" height="86" rx="8"/><rect x="115" y="135" width="27" height="116" rx="9"/><rect x="145" y="161" width="18" height="64" rx="5"/><rect x="349" y="161" width="18" height="64" rx="5"/><rect x="370" y="135" width="27" height="116" rx="9"/><rect x="401" y="150" width="24" height="86" rx="8"/></g>
+<path d="M198 141h44l-38 177h-45z" fill="#fff"/>
+<path d="M335 164q-19-25-53-20-45 7-60 62l-16 69q-11 53 37 64 37 8 71-17l8-41h-49l-5 18q-14 3-12-12l18-88q4-18 20-15l-5 19h45z" fill="#fff"/>
+<path d="M173 348h169" stroke="#65bafc" stroke-width="5"/>
+<text x="256" y="384" font-family="Arial,sans-serif" font-size="31" font-weight="900" text-anchor="middle" letter-spacing="3" fill="white">CROSS</text>
+<text x="256" y="407" font-family="Arial,sans-serif" font-size="15" font-weight="700" text-anchor="middle" letter-spacing="5" fill="#a9daff">GESTÃO</text>
+</svg>

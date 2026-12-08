@@ -113,7 +113,7 @@ async function ensureSchema(db){
    const carried=await db.prepare("SELECT value FROM settings WHERE key='dec_2026_same_students_plus_tarcisio_v1'").first();
    if(!carried){
     const active=(await db.prepare("SELECT id,plan FROM students WHERE active=1 AND archived_at IS NULL").all()).results;
-    const operations=active.map(s=>db.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,'2026-12',1,0,0,?) ON CONFLICT(student_id,month) DO UPDATE SET included=1").bind(s.id,PRICES[s.plan]));
+    const operations=active.map(s=>db.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,'2026-12',1,0,0,?) ON CONFLICT(student_id,month) DO NOTHING").bind(s.id,PRICES[s.plan]));
     const tarcisioAlready=(await db.prepare("SELECT id FROM students WHERE lower(name) LIKE '%tarc%sio%' OR lower(name) LIKE '%tarcisio%' LIMIT 1").first());
     if(!tarcisioAlready)operations.push(db.prepare("INSERT OR IGNORE INTO pending_enrollments(month,name,notes) VALUES('2026-12','Tarcísio','Entrada informada; confirmar frequência/plano antes de incluir no valor a receber.')"));
     operations.push(db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('dec_2026_same_students_plus_tarcisio_v1','carried_active_and_pending_plan')"));

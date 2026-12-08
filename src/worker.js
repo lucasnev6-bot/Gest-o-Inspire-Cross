@@ -106,6 +106,19 @@ async function ensureSchema(db){
     inserts.push(db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('legacy_stage_nov_2026_v1','imported_from_appdeploy_source')"));
     await db.batch(inserts);
    }
+
+   // Dezembro/2026: continuidade confirmada dos alunos ativos; não reabrir matrículas arquivadas.
+   // Uma migração idempotente evita alterar a lista novamente nos acessos seguintes.
+   await db.prepare("CREATE TABLE IF NOT EXISTS pending_enrollments(month TEXT NOT NULL,name TEXT NOT NULL,notes TEXT NOT NULL DEFAULT '',PRIMARY KEY(month,name))").run();
+   const carried=await db.prepare("SELECT value FROM settings WHERE key='dec_2026_same_students_plus_tarcisio_v1'").first();
+   if(!carried){
+    const active=(await db.prepare("SELECT id,plan FROM students WHERE active=1 AND archived_at IS NULL").all()).results;
+    const operations=active.map(s=>db.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,'2026-12',1,0,0,?) ON CONFLICT(student_id,month) DO UPDATE SET included=1").bind(s.id,PRICES[s.plan]));
+    const tarcisioAlready=(await db.prepare("SELECT id FROM students WHERE lower(name) LIKE '%tarc%sio%' OR lower(name) LIKE '%tarcisio%' LIMIT 1").first());
+    if(!tarcisioAlready)operations.push(db.prepare("INSERT OR IGNORE INTO pending_enrollments(month,name,notes) VALUES('2026-12','Tarcísio','Entrada informada; confirmar frequência/plano antes de incluir no valor a receber.')"));
+    operations.push(db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('dec_2026_same_students_plus_tarcisio_v1','carried_active_and_pending_plan')"));
+    await db.batch(operations);
+   }
    await db.prepare("INSERT OR IGNORE INTO closure_sources(month,source_key,student_count,gross_cents,maraci_cents,lucas_70_cents,carlinhos_cents,internship_cents,notes) VALUES('2026-09','fechamento_maraci_13_10',35,532900,159870,373030,99000,40000,'Fechamento separado, recebido em outubro: comissão Adultos R$ 2.786,70; Kids R$ 639 anotados; total R$ 3.425,70; contribuição Maraci estágio R$ 120; a receber R$ 3.545,70; repasse Carlinhos R$ 1.390 pago; resultado Lucas informado R$ 2.155,70. Divergência Kids R$ 54: 70% de R$ 990 = R$ 693.')").run();
 
   })().catch(error=>{schemaReady=null;throw error});
@@ -114,7 +127,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-05-conferencia-matriculas',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-08-dezembro-tarcisio',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -205,7 +218,8 @@ async function api(req,env){
   if(!monthOk(month))return j({error:'Mês inválido'},400);
   const list=await students(env,month),setting=await env.DB.prepare("SELECT value FROM settings WHERE key='internship_cents'").first(),closure=await env.DB.prepare('SELECT * FROM monthly_closures WHERE month=?').bind(month).first();
   const stage=(await env.DB.prepare("SELECT id,date,kind,grp,start_time,end_time,note,actor FROM stage_entries WHERE substr(date,1,7)=? ORDER BY date,start_time").bind(month).all()).results;
-  return j({month,receivingMonth:receivingMonth(month),dueDate:dueDate(month),students:list,closure:closure?{month:closure.month,students:closure.month==='2026-10'&&closure.student_count===0?null:closure.student_count,gross:closure.gross_cents/100,received:closure.received_cents===null?null:closure.received_cents/100,maraci:closure.maraci_cents/100,carlinhos:closure.carlinhos_cents/100,internship:closure.internship_cents/100,extras:closure.extras_cents===null?null:closure.extras_cents/100,status:closure.status,notes:closure.notes}:null,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
+  const pending=(await env.DB.prepare('SELECT name,notes FROM pending_enrollments WHERE month=? ORDER BY name').bind(month).all()).results;
+  return j({month,receivingMonth:receivingMonth(month),dueDate:dueDate(month),students:list,pendingEnrollments:pending,closure:closure?{month:closure.month,students:closure.month==='2026-10'&&closure.student_count===0?null:closure.student_count,gross:closure.gross_cents/100,received:closure.received_cents===null?null:closure.received_cents/100,maraci:closure.maraci_cents/100,carlinhos:closure.carlinhos_cents/100,internship:closure.internship_cents/100,extras:closure.extras_cents===null?null:closure.extras_cents/100,status:closure.status,notes:closure.notes}:null,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
  }
  if(p==='/api/history-sources'&&m==='GET'){
   const month=u.searchParams.get('month');
@@ -247,6 +261,28 @@ async function api(req,env){
   const statements=selected.map(s=>env.DB.prepare('INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,?,?,0,0,?) ON CONFLICT(student_id,month) DO UPDATE SET included=excluded.included').bind(s.id,b.month,b.included?1:0,PRICES[s.plan]));
   await env.DB.batch(statements);
   return j({ok:true,updated:selected.length,month:b.month,included:b.included,historyPreserved:true});
+ }
+ if(p==='/api/pending-enrollments/confirm'&&m==='POST'){
+  const b=await body(req),name=nameOf(b?.name),original=nameOf(b?.original);
+  if(!b||!monthOk(b.month)||!hasPlan(b.plan)||!name||name.length>180||!original||original.length>180||typeof b.coach!=='boolean')return j({error:'Informe nome e plano de matrícula válidos'},400);
+  const pending=await env.DB.prepare("SELECT name FROM pending_enrollments WHERE month=? AND name=?").bind(b.month,original).first();
+  if(!pending)return j({error:'Pré-cadastro não encontrado. Atualize a página.'},404);
+  const existing=(await env.DB.prepare("SELECT id,name,active FROM students").all()).results.find(s=>norm(s.name)===norm(name));
+  if(existing){
+   if(!existing.active)return j({error:'Já existe matrícula arquivada com este nome. Reative-a antes de incluir no mês.'},409);
+   await env.DB.batch([
+    env.DB.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,?,1,0,0,?) ON CONFLICT(student_id,month) DO UPDATE SET included=1").bind(existing.id,b.month,PRICES[b.plan]),
+    env.DB.prepare("DELETE FROM pending_enrollments WHERE month=? AND name=?").bind(b.month,original)
+   ]);
+   return j({ok:true,id:existing.id,reused:true});
+  }
+  const id=crypto.randomUUID();
+  await env.DB.batch([
+   env.DB.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,1)").bind(id,name,b.plan,b.coach&&b.plan[0]==='K'?1:0),
+   env.DB.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,?,1,0,0,?)").bind(id,b.month,PRICES[b.plan]),
+   env.DB.prepare("DELETE FROM pending_enrollments WHERE month=? AND name=?").bind(b.month,original)
+  ]);
+  return j({ok:true,id,reused:false});
  }
  if(p==='/api/students'&&m==='POST'){
   const b=await body(req);

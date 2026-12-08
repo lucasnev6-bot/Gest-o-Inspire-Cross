@@ -119,6 +119,23 @@ async function ensureSchema(db){
     operations.push(db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('dec_2026_same_students_plus_tarcisio_v1','carried_active_and_pending_plan')"));
     await db.batch(operations);
    }
+   // Dezembro: Tarcísio confirmado no Adulto 2x (R$150). Inserção única sem duplicar cadastro nem pagamentos.
+   const tarcisioMigrated=await db.prepare("SELECT value FROM settings WHERE key='dec_2026_tarcisio_a2_v1'").first();
+   if(!tarcisioMigrated){
+    const allNames=(await db.prepare("SELECT id,name,active,archived_at,plan FROM students").all()).results;
+    const tarcisio=allNames.find(s=>norm(s.name)==='tarcisio'||norm(s.name).startsWith('tarcisio '));
+    const statements=[];
+    if(!tarcisio){
+     const id=crypto.randomUUID();
+     statements.push(db.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,'Tarcísio','A2',0,1)").bind(id));
+     statements.push(db.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,'2026-12',1,0,0,15000)").bind(id));
+    }else if(tarcisio.active&&!tarcisio.archived_at){
+     statements.push(db.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,'2026-12',1,0,0,15000) ON CONFLICT(student_id,month) DO NOTHING").bind(tarcisio.id));
+    }
+    statements.push(db.prepare("DELETE FROM pending_enrollments WHERE month='2026-12' AND name='Tarcísio'"));
+    statements.push(db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('dec_2026_tarcisio_a2_v1','confirmed_adulto_2x')"));
+    await db.batch(statements);
+   }
    await db.prepare("INSERT OR IGNORE INTO closure_sources(month,source_key,student_count,gross_cents,maraci_cents,lucas_70_cents,carlinhos_cents,internship_cents,notes) VALUES('2026-09','fechamento_maraci_13_10',35,532900,159870,373030,99000,40000,'Fechamento separado, recebido em outubro: comissão Adultos R$ 2.786,70; Kids R$ 639 anotados; total R$ 3.425,70; contribuição Maraci estágio R$ 120; a receber R$ 3.545,70; repasse Carlinhos R$ 1.390 pago; resultado Lucas informado R$ 2.155,70. Divergência Kids R$ 54: 70% de R$ 990 = R$ 693.')").run();
 
   })().catch(error=>{schemaReady=null;throw error});
@@ -127,7 +144,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-08-dezembro-tarcisio',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-08-tarcisio-2x',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);

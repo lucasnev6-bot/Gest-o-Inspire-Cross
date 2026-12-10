@@ -146,6 +146,17 @@ async function ensureSchema(db){
     queries.push(db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('nov_2026_photo_contracts_v1','48_contracts_excluding_tarcisio_unverified_november')"));
     await db.batch(queries);
    }
+   // Confirmação explícita do gestor: os 48 contratos da relação de novembro são alunos ativos,
+   // inclusive os marcados como bloqueados na captura. Preservamos o status original fotografado.
+   const contractColumns=(await db.prepare("PRAGMA table_info(photographed_contracts)").all()).results.map(x=>x.name);
+   if(!contractColumns.includes('confirmed_active'))await db.prepare("ALTER TABLE photographed_contracts ADD COLUMN confirmed_active INTEGER").run();
+   const confirmedActive=await db.prepare("SELECT value FROM settings WHERE key='nov_2026_48_active_confirmed_v1'").first();
+   if(!confirmedActive){
+    await db.batch([
+     db.prepare("UPDATE photographed_contracts SET confirmed_active=1 WHERE competence='2026-11'"),
+     db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('nov_2026_48_active_confirmed_v1','48_ativos_confirmados_pelo_gestor_tarcisio_fora')") 
+    ]);
+   }
    // Tarcísio só foi matriculado em dezembro: não contar em novembro, sem apagar pagamentos.
    const tarcisioNovFlag=await db.prepare("SELECT value FROM settings WHERE key='nov_2026_exclude_tarcisio_v1'").first();
    if(!tarcisioNovFlag){
@@ -162,7 +173,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-10-conferencia-novembro-fotos',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-10-48-ativos-novembro',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -259,8 +270,8 @@ async function api(req,env){
  if(p==='/api/photographed-contracts'&&m==='GET'){
   const selected=u.searchParams.get('month');
   if(!monthOk(selected))return j({error:'Mês inválido'},400);
-  const rows=(await env.DB.prepare("SELECT name,plan,contract_status status,contract_start start,contract_end end FROM photographed_contracts WHERE competence=? ORDER BY plan,name").bind(selected).all()).results;
-  return j({month:selected,contracts:rows,notice:'Listagem de contratos fotografados em dezembro; não comprova matrícula ou recebimento de novembro. Tarcísio fora de novembro.'});
+  const rows=(await env.DB.prepare("SELECT name,plan,contract_status status,contract_start start,contract_end end,confirmed_active confirmedActive FROM photographed_contracts WHERE competence=? ORDER BY plan,name").bind(selected).all()).results;
+  return j({month:selected,contracts:rows,notice:'48 alunos da relação de novembro confirmados como ativos pelo gestor. A coluna status preserva o estado técnico das fotografias, que pode indicar bloqueio posterior. Tarcísio fora de novembro. Os pagamentos continuam não confirmados.'});
  }
  if(p==='/api/history-sources'&&m==='GET'){
   const month=u.searchParams.get('month');

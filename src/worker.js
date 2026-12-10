@@ -32,8 +32,8 @@ const valDate=s=>typeof s==='string'&&/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[
 const payment=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100000;
 const norm=s=>nameOf(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ');
 async function students(env,month){
- const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents,COALESCE(m.discount_cents,0) discount_cents,COALESCE(m.plan_price_cents,0) plan_price_cents,CASE WHEN m.student_id IS NULL THEN 0 ELSE 1 END has_month_record FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
- return results.map(s=>({id:s.id,name:s.name,plan:s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.has_month_record&&!!s.included,hasMonthRecord:!!s.has_month_record,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.plan]/100}));
+ const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents,COALESCE(m.discount_cents,0) discount_cents,COALESCE(m.plan_price_cents,0) plan_price_cents,m.plan_code month_plan,CASE WHEN m.student_id IS NULL THEN 0 ELSE 1 END has_month_record FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
+ return results.map(s=>({id:s.id,name:s.name,plan:s.month_plan||s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.has_month_record&&!!s.included,hasMonthRecord:!!s.has_month_record,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.month_plan||s.plan]/100}));
 }
 // Inicialização idempotente do D1. Não exige acesso manual ao Console Cloudflare.
 let schemaReady;
@@ -52,6 +52,7 @@ async function ensureSchema(db){
    const columns=(await db.prepare("PRAGMA table_info(monthly_records)").all()).results.map(x=>x.name);
    if(!columns.includes('discount_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0").run();
    if(!columns.includes('plan_price_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN plan_price_cents INTEGER NOT NULL DEFAULT 0").run();
+   if(!columns.includes('plan_code'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN plan_code TEXT").run();
    await db.prepare("CREATE TABLE IF NOT EXISTS staff_invites(username TEXT PRIMARY KEY,code_hash TEXT NOT NULL,expires_at INTEGER NOT NULL)").run();
    await db.prepare("CREATE TABLE IF NOT EXISTS staff_accounts(username TEXT PRIMARY KEY,salt TEXT NOT NULL,password_hash TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
    const stageCols=(await db.prepare("PRAGMA table_info(stage_entries)").all()).results.map(x=>x.name);
@@ -192,7 +193,7 @@ async function ensureSchema(db){
       }
       claims.add(student.id);matchedIds.add(student.id);
       const cost=PRICES[item.plan];
-      ops.push(db.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,'2026-12',1,0,0,?) ON CONFLICT(student_id,month) DO UPDATE SET included=1,plan_price_cents=CASE WHEN monthly_records.paid_cents=0 AND monthly_records.discount_cents=0 THEN excluded.plan_price_cents ELSE monthly_records.plan_price_cents END").bind(student.id,cost));
+      ops.push(db.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents,plan_code) VALUES(?,'2026-12',1,0,0,?,?) ON CONFLICT(student_id,month) DO UPDATE SET included=1,plan_code=excluded.plan_code,plan_price_cents=CASE WHEN monthly_records.paid_cents=0 AND monthly_records.discount_cents=0 THEN excluded.plan_price_cents ELSE monthly_records.plan_price_cents END").bind(student.id,cost,item.plan));
      }
      // Não desativar pessoas fora da lista: apenas retirá-las de dezembro, se não houver pagamentos.
      // Tarcísio permanece em dezembro por ser a entrada adicional já confirmada.
@@ -221,7 +222,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-10-dezembro-48-mais-tarcisio',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-10-dezembro-frequencias-confirmadas',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);

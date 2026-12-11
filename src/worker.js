@@ -55,6 +55,16 @@ async function ensureSchema(db){
    if(!columns.includes('plan_price_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN plan_price_cents INTEGER NOT NULL DEFAULT 0").run();
    if(!columns.includes('plan_code'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN plan_code TEXT").run();
    if(!columns.includes('coach_code'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN coach_code TEXT").run();
+   // Fixar o vínculo anterior por competência antes de permitir mudanças de professor.
+   // Não retroagir vínculo de dezembro a fechamentos históricos.
+   const coachHistoryFrozen=await db.prepare("SELECT value FROM settings WHERE key='coach_history_frozen_v1'").first();
+   if(!coachHistoryFrozen){
+    await db.batch([
+     db.prepare("UPDATE monthly_records SET coach_code=CASE WHEN (SELECT coach FROM students WHERE students.id=monthly_records.student_id)=1 THEN 'carlinhos' ELSE 'lucas' END WHERE month<'2026-12' AND coach_code IS NULL"),
+     db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('coach_history_frozen_v1','pre_dezembro_snapshot')")
+    ]);
+   }
+
    await db.prepare("CREATE TABLE IF NOT EXISTS staff_invites(username TEXT PRIMARY KEY,code_hash TEXT NOT NULL,expires_at INTEGER NOT NULL)").run();
    await db.prepare("CREATE TABLE IF NOT EXISTS staff_accounts(username TEXT PRIMARY KEY,salt TEXT NOT NULL,password_hash TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
    const stageCols=(await db.prepare("PRAGMA table_info(stage_entries)").all()).results.map(x=>x.name);
@@ -241,7 +251,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-11-professor-relatorios',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-11-professores-historico',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);

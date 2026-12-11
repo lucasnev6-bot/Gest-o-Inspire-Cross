@@ -67,6 +67,9 @@ async function ensureSchema(db){
 
    await db.prepare("CREATE TABLE IF NOT EXISTS staff_invites(username TEXT PRIMARY KEY,code_hash TEXT NOT NULL,expires_at INTEGER NOT NULL)").run();
    await db.prepare("CREATE TABLE IF NOT EXISTS staff_accounts(username TEXT PRIMARY KEY,salt TEXT NOT NULL,password_hash TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+   // Lista operacional do Carlinhos separada de cobrança: ações do professor são visíveis na conferência do administrador.
+   await db.prepare("CREATE TABLE IF NOT EXISTS coach_roster(student_id TEXT NOT NULL REFERENCES students(id),month TEXT NOT NULL,coach TEXT NOT NULL CHECK(coach='carlinhos'),status TEXT NOT NULL CHECK(status IN ('active','removed')),updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(student_id,month,coach))").run();
+   await db.prepare("CREATE INDEX IF NOT EXISTS idx_coach_roster_month ON coach_roster(month,coach,status)").run();
    const stageCols=(await db.prepare("PRAGMA table_info(stage_entries)").all()).results.map(x=>x.name);
    if(!stageCols.includes('actor'))await db.prepare("ALTER TABLE stage_entries ADD COLUMN actor TEXT NOT NULL DEFAULT 'admin'").run();
    await db.prepare("CREATE TABLE IF NOT EXISTS monthly_closures(month TEXT PRIMARY KEY,student_count INTEGER NOT NULL,gross_cents INTEGER NOT NULL,received_cents INTEGER,maraci_cents INTEGER NOT NULL,carlinhos_cents INTEGER NOT NULL,internship_cents INTEGER NOT NULL,extras_cents INTEGER,notes TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'referencia',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
@@ -251,7 +254,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-11-professores-historico',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-11-carlinhos-lista-sincronizada',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -311,6 +314,45 @@ async function api(req,env){
   if(role!=='admin')return j({error:'Acesso restrito ao administrador'},403);
   await env.DB.prepare("UPDATE staff_accounts SET enabled=0,updated_at=CURRENT_TIMESTAMP WHERE username='carlinhos'").run();return j({ok:true});
  }
+
+ // Consulta da lista de treino do Carlinhos. Sem dados de pagamentos, valores ou dados de outros professores.
+ if(p==='/api/staff/roster'&&m==='GET'){
+  const selected=u.searchParams.get('month');
+  if(!monthOk(selected))return j({error:'Mês inválido'},400);
+  const rows=(await env.DB.prepare("SELECT s.id,s.name,COALESCE(r.plan_code,s.plan) plan,s.active,s.archived_at,COALESCE(r.coach_code,CASE WHEN s.coach=1 THEN 'carlinhos' ELSE 'lucas' END) professor,COALESCE(c.status,'') coach_roster_status,r.included has_inclusion FROM students s LEFT JOIN monthly_records r ON r.student_id=s.id AND r.month=? LEFT JOIN coach_roster c ON c.student_id=s.id AND c.month=? AND c.coach='carlinhos' WHERE substr(COALESCE(r.plan_code,s.plan),1,1)='K' AND (r.student_id IS NOT NULL OR c.student_id IS NOT NULL) ORDER BY s.name").bind(selected,selected).all()).results;
+  const members=rows.filter(s=>s.coach_roster_status==='active'||(s.coach_roster_status!=='removed'&&s.professor==='carlinhos'&&s.active&&!s.archived_at));
+  return j({month:selected,members:members.map(s=>({id:s.id,name:s.name,plan:s.plan})),count:members.length,notice:'Lista de controle do professor. Matrículas e cobranças dependem de confirmação do administrador.'});
+ }
+ if(p==='/api/staff/roster'&&m==='POST'){
+  if(role!=='staff')return j({error:'Acesso exclusivo do professor'},403);
+  const b=await body(req),name=nameOf(b?.name),plan=b?.plan;
+  if(!b||!monthOk(b.month)||!name||name.length>180||!['K1','K2'].includes(plan))return j({error:'Informe nome, mês e plano Kids válidos'},400);
+  const candidates=(await env.DB.prepare("SELECT id,name,plan,active,archived_at FROM students").all()).results.filter(s=>norm(s.name)===norm(name));
+  if(candidates.length>1)return j({error:'Nome duplicado no cadastro. Peça ao administrador para conferir.'},409);
+  const existing=candidates[0],id=existing?.id||crypto.randomUUID();
+  if(existing&&existing.plan[0]!=='K')return j({error:'Este aluno está em outro grupo. Peça ao administrador para conferir.'},409);
+  const actions=[];
+  if(!existing){
+   actions.push(env.DB.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,1,1)").bind(id,name,plan));
+   // Novo cadastro do professor fica fora do faturamento até aprovação do administrador.
+   actions.push(env.DB.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents,plan_code,coach_code) VALUES(?,?,0,0,0,?,?,?)").bind(id,b.month,PRICES[plan],plan,'carlinhos'));
+  }else{
+   const record=await env.DB.prepare("SELECT student_id FROM monthly_records WHERE student_id=? AND month=?").bind(id,b.month).first();
+   if(!record)actions.push(env.DB.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents,plan_code,coach_code) VALUES(?,?,0,0,0,?,?,?)").bind(id,b.month,PRICES[plan],plan,'carlinhos'));
+  }
+  actions.push(env.DB.prepare("INSERT INTO coach_roster(student_id,month,coach,status) VALUES(? ,?,'carlinhos','active') ON CONFLICT(student_id,month,coach) DO UPDATE SET status='active',updated_at=CURRENT_TIMESTAMP").bind(id,b.month));
+  await env.DB.batch(actions);
+  return j({ok:true,id,newStudent:!existing,billingUnchanged:!!existing,requiresAdminConfirmation:true});
+ }
+ if(p==='/api/staff/roster'&&m==='DELETE'){
+  if(role!=='staff')return j({error:'Acesso exclusivo do professor'},403);
+  const b=await body(req);
+  if(!b||!monthOk(b.month)||typeof b.id!=='string'||!/^[a-zA-Z0-9-]{1,100}$/.test(b.id))return j({error:'Dados inválidos'},400);
+  const student=await env.DB.prepare("SELECT s.id,s.plan,COALESCE(r.coach_code,CASE WHEN s.coach=1 THEN 'carlinhos' ELSE 'lucas' END) prof,COALESCE(c.status,'') state FROM students s LEFT JOIN monthly_records r ON r.student_id=s.id AND r.month=? LEFT JOIN coach_roster c ON c.student_id=s.id AND c.month=? AND c.coach='carlinhos' WHERE s.id=?").bind(b.month,b.month,b.id).first();
+  if(!student||student.plan[0]!=='K'||!(student.state==='active'||student.prof==='carlinhos'&&student.state!=='removed'))return j({error:'Aluno não está na sua lista'},404);
+  await env.DB.prepare("INSERT INTO coach_roster(student_id,month,coach,status) VALUES(? ,?,'carlinhos','removed') ON CONFLICT(student_id,month,coach) DO UPDATE SET status='removed',updated_at=CURRENT_TIMESTAMP").bind(b.id,b.month).run();
+  return j({ok:true,globalStudentPreserved:true,paymentsPreserved:true});
+ }
  if(p==='/api/staff/stage'&&m==='GET'){
   const month=u.searchParams.get('month')||new Date().toISOString().slice(0,7);
   if(!monthOk(month))return j({error:'Mês inválido'},400);
@@ -343,7 +385,8 @@ async function api(req,env){
   const list=await students(env,month),setting=await env.DB.prepare("SELECT value FROM settings WHERE key='internship_cents'").first(),closure=await env.DB.prepare('SELECT * FROM monthly_closures WHERE month=?').bind(month).first();
   const stage=(await env.DB.prepare("SELECT id,date,kind,grp,start_time,end_time,note,actor FROM stage_entries WHERE substr(date,1,7)=? ORDER BY date,start_time").bind(month).all()).results;
   const pending=(await env.DB.prepare('SELECT name,notes FROM pending_enrollments WHERE month=? ORDER BY name').bind(month).all()).results;
-  return j({month,receivingMonth:receivingMonth(month),dueDate:dueDate(month),students:list,pendingEnrollments:pending,closure:closure?{month:closure.month,students:closure.month==='2026-10'&&closure.student_count===0?null:closure.student_count,gross:closure.gross_cents/100,received:closure.received_cents===null?null:closure.received_cents/100,maraci:closure.maraci_cents/100,carlinhos:closure.carlinhos_cents/100,internship:closure.internship_cents/100,extras:closure.extras_cents===null?null:closure.extras_cents/100,status:closure.status,notes:closure.notes}:null,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
+  const coachChanges=(await env.DB.prepare("SELECT c.student_id id,s.name,COALESCE(r.plan_code,s.plan) plan,c.status,c.updated_at updatedAt,COALESCE(r.coach_code,CASE WHEN s.coach=1 THEN 'carlinhos' ELSE 'lucas' END) currentProfessor,COALESCE(r.included,0) included FROM coach_roster c JOIN students s ON s.id=c.student_id LEFT JOIN monthly_records r ON r.student_id=s.id AND r.month=c.month WHERE c.month=? AND c.coach='carlinhos' ORDER BY s.name").bind(month).all()).results;
+  return j({coachChanges,month,receivingMonth:receivingMonth(month),dueDate:dueDate(month),students:list,pendingEnrollments:pending,closure:closure?{month:closure.month,students:closure.month==='2026-10'&&closure.student_count===0?null:closure.student_count,gross:closure.gross_cents/100,received:closure.received_cents===null?null:closure.received_cents/100,maraci:closure.maraci_cents/100,carlinhos:closure.carlinhos_cents/100,internship:closure.internship_cents/100,extras:closure.extras_cents===null?null:closure.extras_cents/100,status:closure.status,notes:closure.notes}:null,internship:Number(setting?.value||40000)/100,stage:stage.map(s=>({id:s.id,date:s.date,kind:s.kind,group:s.grp,start:s.start_time,end:s.end_time,note:s.note,actor:s.actor}))});
  }
  if(p==='/api/photographed-contracts'&&m==='GET'){
   const selected=u.searchParams.get('month');

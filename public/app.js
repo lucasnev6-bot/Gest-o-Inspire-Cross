@@ -164,6 +164,25 @@ async function acessos(){
  $('#staffaccess').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget;try{await api('/staff/access','POST',{password:f.elements.password.value});f.reset();await refresh();msg('Acesso do Carlinhos ativo. Usuário: carlinhos.')}catch(err){msg(err.message,true)}};
  $('#disable').onclick=async()=>{if(!confirm('Desativar o acesso do Carlinhos?'))return;try{await api('/staff/access','DELETE');await refresh();msg('Acesso desativado.')}catch(err){msg(err.message,true)}};
 }
+function professores(){
+ const active=state.students.filter(s=>s.active&&!s.archived&&s.included).sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'));
+ const amount=s=>Math.max(0,s.price-s.discount),sum=a=>a.reduce((v,s)=>v+amount(s),0);
+ const groups={lucas:active.filter(s=>!s.coach),carlinhos:active.filter(s=>s.coach)};
+ const rows=key=>groups[key].map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(LABELS[s.plan])}</td><td>${money(amount(s))}</td><td>${money(s.paid)}</td><td><select aria-label="Professor de ${esc(s.name)}" data-professor-id="${esc(s.id)}">${opts(PROF,key)}</select></td></tr>`).join('');
+ const section=key=>`<section class="panel report-group"><div class="report-section-head"><h3>${esc(PROF[key])}</h3><strong>${groups[key].length} alunos · ${money(sum(groups[key]))}</strong></div><div class="tablewrap"><table><thead><tr><th>Aluno</th><th>Plano</th><th>Valor previsto</th><th>Recebido</th><th>Alterar professor</th></tr></thead><tbody>${rows(key)||'<tr><td colspan="5">Nenhum aluno vinculado</td></tr>'}</tbody></table></div></section>`;
+ const kCarlinhos=groups.carlinhos.filter(s=>s.plan[0]==='K');
+ $('#content').innerHTML=`<section class="panel report-head"><h2>Alunos por professor · ${esc(formatMonth(month))}</h2><p class="muted">Confira e selecione quem é responsável por cada aluno. A escolha vale para o mês selecionado e preserva pagamentos registrados.</p><div class="stats"><article class="stat"><span>Professor Lucas</span><strong>${groups.lucas.length}</strong><small>${money(sum(groups.lucas))}</small></article><article class="stat"><span>Professor Carlinhos</span><strong>${groups.carlinhos.length}</strong><small>${money(sum(groups.carlinhos))}</small></article><article class="stat"><span>Carlinhos — 30% Kids</span><strong>${money(sum(kCarlinhos)*.3)}</strong><small>Sem estágio e extras</small></article></div><div class="actions"><button id="exportprof">Exportar CSV por professor</button><button class="secondary" id="printprof">Imprimir / PDF</button></div></section>${section('carlinhos')}${section('lucas')}`;
+ document.querySelectorAll('[data-professor-id]').forEach(select=>select.onchange=async()=>{
+  const s=active.find(x=>x.id===select.dataset.professorId),professor=select.value;
+  if(!s)return;
+  if(!confirm('Vincular '+s.name+' a '+PROF[professor]+' em '+formatMonth(month)+'?')){select.value=professorOf(s);return;}
+  select.disabled=true;
+  try{await api('/students/professor','POST',{month,id:s.id,professor});await load();msg('Professor de '+s.name+' atualizado.');}
+  catch(err){select.disabled=false;select.value=professorOf(s);msg(err.message,true);}
+ });
+ $('#exportprof').onclick=()=>download([['Professor','Aluno','Plano','Grupo','Mensalidade (R$)','Recebido (R$)','Mês'],...['carlinhos','lucas'].flatMap(key=>groups[key].map(s=>[PROF[key],s.name,LABELS[s.plan],s.plan[0]==='K'?'Kids':'Adulto',amount(s),s.paid,month]))],'inspire-cross-professores-'+month+'.csv');
+ $('#printprof').onclick=()=>window.print();
+}
 function novo(){$('#content').innerHTML=`<section class="panel"><h2>Cadastrar novo aluno</h2><form id="add"><div class="formgrid"><div><label>Nome completo</label><input required name="name"></div><div><label>Plano</label><select name="plan">${opts(LABELS,'A2')}</select></div></div><div><label for="newcoach">Professor responsável</label><select id="newcoach" name="coach">${opts(PROF,'lucas')}</select></div><button>Cadastrar aluno</button></form></section>`;$('#add').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget;try{await api('/students','POST',{name:f.elements.name.value,plan:f.elements.plan.value,coach:f.elements.coach.value==='carlinhos',month});tab='alunos';await load();msg('Aluno cadastrado')}catch(err){msg(err.message,true)}};}
 function csvCell(s){const v=String(s??'');return '"'+(/^[=+@\-\t\r]/.test(v)?"'":'')+v.replaceAll('"','""')+'"';}
 function download(rows,name){const text='\ufeff'+rows.map(row=>row.map(csvCell).join(';')).join('\r\n');const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}

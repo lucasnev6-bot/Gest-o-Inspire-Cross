@@ -20,9 +20,10 @@ async function roleOf(req,env){
  }
  return same(signature,await sign(env.SESSION_SECRET,role+':'+expires))?'admin':null;
 }
+// Workers production limita PBKDF2 a 100.000 iteracoes. 120.000 causava erro 500 ao criar acesso.
 async function hashStaff(password,salt){
  const key=await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);
- const hash=await crypto.subtle.deriveBits({name:'PBKDF2',salt:encoder.encode(salt),iterations:120000,hash:'SHA-256'},key,256);
+ const hash=await crypto.subtle.deriveBits({name:'PBKDF2',salt:encoder.encode(salt),iterations:100000,hash:'SHA-256'},key,256);
  return b64(hash);
 }
 function session(value,age){return `inspire_session=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`;}
@@ -222,7 +223,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-10-dezembro-frequencias-confirmadas',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-11-corrige-acesso-carlinhos',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);

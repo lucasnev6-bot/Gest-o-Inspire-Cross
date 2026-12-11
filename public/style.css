@@ -47,7 +47,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 @media(max-width:600px){
  header{padding-left:14px;padding-right:14px}
  main{padding:12px}
- .tabs.primary-tabs{grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+ .tabs.primary-tabs{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
  .tabs.primary-tabs button{font-size:11px;padding:8px 4px;min-height:50px}
  .month-banner{gap:10px;padding:13px}
  .month-banner input{width:156px}

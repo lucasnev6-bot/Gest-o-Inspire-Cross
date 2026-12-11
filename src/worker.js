@@ -33,8 +33,8 @@ const valDate=s=>typeof s==='string'&&/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[
 const payment=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100000;
 const norm=s=>nameOf(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ');
 async function students(env,month){
- const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents,COALESCE(m.discount_cents,0) discount_cents,COALESCE(m.plan_price_cents,0) plan_price_cents,m.plan_code month_plan,CASE WHEN m.student_id IS NULL THEN 0 ELSE 1 END has_month_record FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
- return results.map(s=>({id:s.id,name:s.name,plan:s.month_plan||s.plan,coach:!!s.coach,active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.has_month_record&&!!s.included,hasMonthRecord:!!s.has_month_record,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.month_plan||s.plan]/100}));
+ const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents,COALESCE(m.discount_cents,0) discount_cents,COALESCE(m.plan_price_cents,0) plan_price_cents,m.plan_code month_plan,m.coach_code month_coach,CASE WHEN m.student_id IS NULL THEN 0 ELSE 1 END has_month_record FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
+ return results.map(s=>({id:s.id,name:s.name,plan:s.month_plan||s.plan,coach:(s.month_coach?s.month_coach==='carlinhos':!!s.coach),active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.has_month_record&&!!s.included,hasMonthRecord:!!s.has_month_record,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.month_plan||s.plan]/100}));
 }
 // Inicialização idempotente do D1. Não exige acesso manual ao Console Cloudflare.
 let schemaReady;
@@ -54,6 +54,7 @@ async function ensureSchema(db){
    if(!columns.includes('discount_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0").run();
    if(!columns.includes('plan_price_cents'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN plan_price_cents INTEGER NOT NULL DEFAULT 0").run();
    if(!columns.includes('plan_code'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN plan_code TEXT").run();
+   if(!columns.includes('coach_code'))await db.prepare("ALTER TABLE monthly_records ADD COLUMN coach_code TEXT").run();
    await db.prepare("CREATE TABLE IF NOT EXISTS staff_invites(username TEXT PRIMARY KEY,code_hash TEXT NOT NULL,expires_at INTEGER NOT NULL)").run();
    await db.prepare("CREATE TABLE IF NOT EXISTS staff_accounts(username TEXT PRIMARY KEY,salt TEXT NOT NULL,password_hash TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
    const stageCols=(await db.prepare("PRAGMA table_info(stage_entries)").all()).results.map(x=>x.name);
@@ -207,6 +208,23 @@ async function ensureSchema(db){
      await db.batch(ops);
     }
    }
+   // Dezembro: vincular apenas os Kids identificados anteriormente como alunos de Carlinhos.
+   const coachDecDone=await db.prepare("SELECT value FROM settings WHERE key='coach_dec_2026_known_kids_v1'").first();
+   if(!coachDecDone){
+    const names=['Davi Nogueira','Lorenzo Bastos','Valentina Neneve','Maria Clara','Emily Alves','Sophia Ribeiro','Valentina Ambrosio','Antonio Selusnak','Lucas dos Passos'];
+    const all=(await db.prepare("SELECT id,name,plan FROM students").all()).results;
+    const ops=[];
+    for(const s of all){
+     if(s.plan[0]!=='K')continue;
+     const n=norm(s.name);
+     if(names.some(name=>n===norm(name)||n.startsWith(norm(name)+' '))){
+      ops.push(db.prepare("UPDATE students SET coach=1 WHERE id=?").bind(s.id));
+      ops.push(db.prepare("UPDATE monthly_records SET coach_code='carlinhos' WHERE month='2026-12' AND student_id=? AND coach_code IS NULL").bind(s.id));
+     }
+    }
+    ops.push(db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('coach_dec_2026_known_kids_v1','known_kids_only')"));
+    await db.batch(ops);
+   }
    // Tarcísio só foi matriculado em dezembro: não contar em novembro, sem apagar pagamentos.
    const tarcisioNovFlag=await db.prepare("SELECT value FROM settings WHERE key='nov_2026_exclude_tarcisio_v1'").first();
    if(!tarcisioNovFlag){
@@ -223,7 +241,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-11-corrige-acesso-carlinhos',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-11-professor-relatorios',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -380,18 +398,31 @@ async function api(req,env){
   }
   const id=crypto.randomUUID();
   await env.DB.batch([
-   env.DB.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,1)").bind(id,name,b.plan,b.coach&&b.plan[0]==='K'?1:0),
-   env.DB.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,?,1,0,0,?)").bind(id,b.month,PRICES[b.plan]),
+   env.DB.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,1)").bind(id,name,b.plan,b.coach?1:0),
+   env.DB.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents,plan_code,coach_code) VALUES(?,?,1,0,0,?,?,?)").bind(id,b.month,PRICES[b.plan],b.plan,b.coach?"carlinhos":"lucas"),
    env.DB.prepare("DELETE FROM pending_enrollments WHERE month=? AND name=?").bind(b.month,original)
   ]);
   return j({ok:true,id,reused:false});
+ }
+ if(p==='/api/students/professor'&&m==='POST'){
+  const b=await body(req);
+  if(!b||!monthOk(b.month)||typeof b.id!=='string'||!/^[a-zA-Z0-9-]{1,100}$/.test(b.id)||!['lucas','carlinhos'].includes(b.professor))return j({error:'Aluno, professor ou competência inválidos'},400);
+  const s=await env.DB.prepare("SELECT id FROM students WHERE id=?").bind(b.id).first();
+  if(!s)return j({error:'Aluno não encontrado'},404);
+  const rec=await env.DB.prepare("SELECT student_id FROM monthly_records WHERE student_id=? AND month=?").bind(b.id,b.month).first();
+  if(!rec)return j({error:'Primeiro inclua a matrícula nesta competência'},409);
+  await env.DB.batch([
+   env.DB.prepare("UPDATE monthly_records SET coach_code=? WHERE student_id=? AND month=?").bind(b.professor,b.id,b.month),
+   env.DB.prepare("UPDATE students SET coach=? WHERE id=?").bind(b.professor==='carlinhos'?1:0,b.id)
+  ]);
+  return j({ok:true,professor:b.professor,month:b.month,historyPreserved:true});
  }
  if(p==='/api/students'&&m==='POST'){
   const b=await body(req);
   if(!b||!nameOf(b.name)||nameOf(b.name).length>180||!hasPlan(b.plan)||!monthOk(b.month))return j({error:'Aluno, plano ou mês inválido'},400);
   const id=crypto.randomUUID();
   await env.DB.batch([
-   env.DB.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,1)").bind(id,nameOf(b.name),b.plan,b.coach&&b.plan[0]==='K'?1:0),
+   env.DB.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,1)").bind(id,nameOf(b.name),b.plan,b.coach?1:0),
    env.DB.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,?,1,0,0,?)").bind(id,b.month,PRICES[b.plan])
   ]);
   return j({id},201);
@@ -416,7 +447,7 @@ async function api(req,env){
    if(!b||!nameOf(b.name)||nameOf(b.name).length>180||!hasPlan(b.plan)||typeof b.active!=='boolean'||typeof b.included!=='boolean'||!monthOk(b.month)||!payment(b.paid)||!payment(b.discount)||b.discount>PRICES[b.plan]/100)return j({error:'Dados inválidos'},400);
    const change=[
     env.DB.prepare('UPDATE students SET name=?,plan=?,coach=?,active=? WHERE id=?').bind(nameOf(b.name),b.plan,b.coach&&b.plan[0]==='K'?1:0,b.active?1:0,id),
-    env.DB.prepare('INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents) VALUES(?,?,?,?,?,?) ON CONFLICT(student_id,month) DO UPDATE SET included=excluded.included,paid_cents=excluded.paid_cents,discount_cents=excluded.discount_cents,plan_price_cents=excluded.plan_price_cents').bind(id,b.month,b.included?1:0,Math.round(b.paid*100),Math.round(b.discount*100),PRICES[b.plan])
+    env.DB.prepare('INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents,plan_code,coach_code) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(student_id,month) DO UPDATE SET included=excluded.included,paid_cents=excluded.paid_cents,discount_cents=excluded.discount_cents,plan_price_cents=excluded.plan_price_cents,plan_code=excluded.plan_code,coach_code=excluded.coach_code').bind(id,b.month,b.included?1:0,Math.round(b.paid*100),Math.round(b.discount*100),PRICES[b.plan],b.plan,b.coach?'carlinhos':'lucas')
    ];await env.DB.batch(change);return j({ok:true});
   }
  }

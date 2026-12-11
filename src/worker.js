@@ -206,16 +206,6 @@ async function ensureSchema(db){
      await db.batch(ops);
     }
    }
-   // Conferência nominal adicional de novembro: gestor confirmou presença/competência.
-   // Mantém pendentes os demais; não altera status de pagamentos nem fechamentos.
-   await db.prepare("CREATE TABLE IF NOT EXISTS roster_review(competence TEXT NOT NULL,name TEXT NOT NULL,review_status TEXT NOT NULL,source TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(competence,name))").run();
-   const novemberRosterReviewed=await db.prepare("SELECT value FROM settings WHERE key='nov_2026_six_confirmed_v1'").first();
-   if(!novemberRosterReviewed){
-    const names=['Lorenzo Renato Brunetti','Yasmin Fehlauer','Adriele Bastos Zepechoka','Pietra Valentina de Souza','Antony Gabriel Luz Lima','Jorge Henrique dos Santos Fagundes'];
-    const statements=names.map(name=>db.prepare("INSERT INTO roster_review(competence,name,review_status,source) VALUES('2026-11',?,'confirmado','confirmacao_gestor_11_12') ON CONFLICT(competence,name) DO UPDATE SET review_status='confirmado',source='confirmacao_gestor_11_12',updated_at=CURRENT_TIMESTAMP").bind(name));
-    statements.push(db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('nov_2026_six_confirmed_v1','6_confirmados_demais_pendentes_sem_alterar_pagamentos')"));
-    await db.batch(statements);
-   }
    // Tarcísio só foi matriculado em dezembro: não contar em novembro, sem apagar pagamentos.
    const tarcisioNovFlag=await db.prepare("SELECT value FROM settings WHERE key='nov_2026_exclude_tarcisio_v1'").first();
    if(!tarcisioNovFlag){

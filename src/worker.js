@@ -34,7 +34,7 @@ const payment=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=100000;
 const norm=s=>nameOf(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ');
 async function students(env,month){
  const {results}=await env.DB.prepare("SELECT s.*,COALESCE(m.included,1) included,COALESCE(m.paid_cents,0) paid_cents,COALESCE(m.discount_cents,0) discount_cents,COALESCE(m.plan_price_cents,0) plan_price_cents,m.plan_code month_plan,m.coach_code month_coach,CASE WHEN m.student_id IS NULL THEN 0 ELSE 1 END has_month_record FROM students s LEFT JOIN monthly_records m ON m.student_id=s.id AND m.month=? ORDER BY s.name").bind(month).all();
- return results.map(s=>({id:s.id,name:s.name,plan:s.month_plan||s.plan,coach:(s.month_coach?s.month_coach==='carlinhos':!!s.coach),active:!!s.active||!!(s.archived_at&&month<s.archived_at.slice(0,7)),archived:!!s.archived_at,included:!!s.has_month_record&&!!s.included,hasMonthRecord:!!s.has_month_record,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.month_plan||s.plan]/100}));
+ return results.map(s=>({id:s.id,name:s.name,plan:s.month_plan||s.plan,coach:(s.month_coach?s.month_coach==='carlinhos':!!s.coach),active:!!s.active&&!s.archived_at,archived:!s.active||!!s.archived_at,included:!!s.has_month_record&&!!s.included,hasMonthRecord:!!s.has_month_record,paid:s.paid_cents/100,discount:s.discount_cents/100,price:s.plan_price_cents>0?s.plan_price_cents/100:PRICES[s.month_plan||s.plan]/100}));
 }
 // Inicialização idempotente do D1. Não exige acesso manual ao Console Cloudflare.
 let schemaReady;
@@ -173,54 +173,8 @@ async function ensureSchema(db){
      db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('nov_2026_48_active_confirmed_v1','48_ativos_confirmados_pelo_gestor_tarcisio_fora')") 
     ]);
    }
-   // Dezembro 2026 segue a mesma lista de 48 alunos confirmados em novembro,
-   // mais Tarcísio. Migração única, sem duplicação e sem zerar pagamentos ou descontos.
-   const decemberRosterDone=await db.prepare("SELECT value FROM settings WHERE key='dec_2026_from_48_photos_v1'").first();
-   if(!decemberRosterDone){
-    const roster=(await db.prepare("SELECT name,plan FROM photographed_contracts WHERE competence='2026-11' AND confirmed_active=1 ORDER BY name").all()).results;
-    if(roster.length===48){
-     const existing=(await db.prepare("SELECT id,name,plan,active,archived_at FROM students").all()).results;
-     const claims=new Set(),ops=[],matchedIds=new Set(),unresolved=[];
-     const validFirstName=name=>norm(name).split(' ')[0];
-     for(const item of roster){
-      const target=norm(item.name),exact=existing.filter(s=>norm(s.name)===target&&!claims.has(s.id));
-      let student=exact.length===1?exact[0]:null;
-      if(!student){
-       // Encontrar o mesmo aluno em um cadastro de nome abreviado; jamais usar apelidos ambíguos.
-       const first=validFirstName(item.name),last=target.split(' ').at(-1);
-       const candidates=existing.filter(s=>!claims.has(s.id)&&validFirstName(s.name)===first&&(
-        norm(s.name).split(' ').at(-1)===last||
-        norm(s.name)===first||
-        target.startsWith(norm(s.name)+' ')
-       ));
-       if(candidates.length===1)student=candidates[0];
-      }
-      if(!student){
-       const first=validFirstName(item.name);
-       const possible=existing.filter(s=>!claims.has(s.id)&&validFirstName(s.name)===first);
-       // Criar só quando não existe cadastro possivelmente correspondente.
-       if(possible.length){unresolved.push(item.name);continue;}
-       student={id:crypto.randomUUID(),name:item.name,plan:item.plan,active:1};
-       existing.push(student);
-       ops.push(db.prepare("INSERT INTO students(id,name,plan,coach,active) VALUES(?,?,?,?,1)").bind(student.id,item.name,item.plan,0));
-      }else if(!student.active||student.archived_at){
-       ops.push(db.prepare("UPDATE students SET active=1,archived_at=NULL WHERE id=?").bind(student.id));
-      }
-      claims.add(student.id);matchedIds.add(student.id);
-      const cost=PRICES[item.plan];
-      ops.push(db.prepare("INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents,plan_code) VALUES(?,'2026-12',1,0,0,?,?) ON CONFLICT(student_id,month) DO UPDATE SET included=1,plan_code=excluded.plan_code,plan_price_cents=CASE WHEN monthly_records.paid_cents=0 AND monthly_records.discount_cents=0 THEN excluded.plan_price_cents ELSE monthly_records.plan_price_cents END").bind(student.id,cost,item.plan));
-     }
-     // Não desativar pessoas fora da lista: apenas retirá-las de dezembro, se não houver pagamentos.
-     // Tarcísio permanece em dezembro por ser a entrada adicional já confirmada.
-     const decemberExtras=(await db.prepare("SELECT r.student_id,s.name,r.paid_cents FROM monthly_records r JOIN students s ON s.id=r.student_id WHERE r.month='2026-12' AND r.included=1").all()).results;
-     for(const extra of decemberExtras){
-      if(!matchedIds.has(extra.student_id)&&!norm(extra.name).startsWith('tarcisio')&&extra.paid_cents===0)
-       ops.push(db.prepare("UPDATE monthly_records SET included=0 WHERE month='2026-12' AND student_id=?").bind(extra.student_id));
-     }
-     ops.push(db.prepare("INSERT OR IGNORE INTO settings(key,value) VALUES('dec_2026_from_48_photos_v1',?)").bind(JSON.stringify({matched:matchedIds.size,unresolved})));
-     await db.batch(ops);
-    }
-   }
+   // Sem inclusão, reativação ou alteração automática com base na lista fotográfica de novembro.
+   // Alunos desligados só podem voltar por reativação explícita do administrador.
    // Dezembro: vincular apenas os Kids identificados anteriormente como alunos de Carlinhos.
    const coachDecDone=await db.prepare("SELECT value FROM settings WHERE key='coach_dec_2026_known_kids_v1'").first();
    if(!coachDecDone){
@@ -254,7 +208,7 @@ async function ensureSchema(db){
 }
 async function api(req,env){
  const u=new URL(req.url),p=u.pathname,m=req.method;
- if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-11-carlinhos-lista-sincronizada',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
+ if(p==='/api/health'&&m==='GET')return j({app:'inspire-cross-gestao',version:'2026-12-15-ativos-arquivados',databaseBinding:!!env.DB,automaticDatabaseSetup:true,adminEmailPresent:!!env.ADMIN_EMAIL,adminPasswordPresent:!!env.ADMIN_PASSWORD,sessionSecretPresent:!!env.SESSION_SECRET,sessionSecretLengthValid:!!(env.SESSION_SECRET&&env.SESSION_SECRET.length>=32),loginConfigured:!!(env.ADMIN_PASSWORD&&env.SESSION_SECRET&&env.SESSION_SECRET.length>=32)});
  const missing=[!env.DB?'DB':null,!env.ADMIN_PASSWORD?'ADMIN_PASSWORD':null,(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)?'SESSION_SECRET':null].filter(Boolean);
  if(missing.length)return j({error:'Falta configurar na Cloudflare: '+missing.join(', ')+'.'},503);
  await ensureSchema(env.DB);
@@ -493,13 +447,13 @@ async function api(req,env){
  if(pathStudent){
   const id=pathStudent[1],existing=await env.DB.prepare('SELECT id FROM students WHERE id=?').bind(id).first();
   if(!existing)return j({error:'Aluno não encontrado'},404);
-  if(pathStudent[2]==='restore'&&m==='POST'){await env.DB.prepare('UPDATE students SET active=1,archived_at=NULL WHERE id=?').bind(id).run();return j({ok:true});}
-  if(m==='DELETE'){await env.DB.prepare('UPDATE students SET active=0,archived_at=? WHERE id=?').bind(new Date().toISOString(),id).run();return j({ok:true,archived:true});}
+  if(pathStudent[2]==='restore'&&m==='POST'){await env.DB.prepare('UPDATE students SET active=1,archived_at=NULL WHERE id=?').bind(id).run();return j({ok:true,requiresMonthConfirmation:true});}
+  if(m==='DELETE'){await env.DB.batch([env.DB.prepare('UPDATE students SET active=0,archived_at=? WHERE id=?').bind(new Date().toISOString(),id),env.DB.prepare("UPDATE monthly_records SET included=0 WHERE student_id=? AND month>=? AND paid_cents=0").bind(id,new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit'}).format(new Date()))]);return j({ok:true,archived:true,paymentsPreserved:true});}
   if(m==='PUT'){
    const b=await body(req);
    if(!b||!nameOf(b.name)||nameOf(b.name).length>180||!hasPlan(b.plan)||typeof b.active!=='boolean'||typeof b.included!=='boolean'||!monthOk(b.month)||!payment(b.paid)||!payment(b.discount)||b.discount>PRICES[b.plan]/100)return j({error:'Dados inválidos'},400);
    const change=[
-    env.DB.prepare('UPDATE students SET name=?,plan=?,coach=?,active=? WHERE id=?').bind(nameOf(b.name),b.plan,b.coach&&b.plan[0]==='K'?1:0,b.active?1:0,id),
+    env.DB.prepare('UPDATE students SET name=?,plan=?,coach=?,active=?,archived_at=CASE WHEN ?=0 THEN COALESCE(archived_at,CURRENT_TIMESTAMP) ELSE NULL END WHERE id=?').bind(nameOf(b.name),b.plan,b.coach?1:0,b.active?1:0,b.active?1:0,id),
     env.DB.prepare('INSERT INTO monthly_records(student_id,month,included,paid_cents,discount_cents,plan_price_cents,plan_code,coach_code) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(student_id,month) DO UPDATE SET included=excluded.included,paid_cents=excluded.paid_cents,discount_cents=excluded.discount_cents,plan_price_cents=excluded.plan_price_cents,plan_code=excluded.plan_code,coach_code=excluded.coach_code').bind(id,b.month,b.included?1:0,Math.round(b.paid*100),Math.round(b.discount*100),PRICES[b.plan],b.plan,b.coach?'carlinhos':'lucas')
    ];await env.DB.batch(change);return j({ok:true});
   }

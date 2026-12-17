@@ -317,15 +317,16 @@ async function api(req,env){
  // Ponto rápido: apenas aulas regulares (terça/quinta) ou extras, sem duplicar lançamentos.
  if(p==='/api/staff/quick'&&m==='POST'){
   if(role!=='staff')return j({error:'Acesso exclusivo do professor'},403);
-  const b=await body(req),slots={primeira:[['18:15','19:15','Apoio ao treino']],segunda:[['19:15','20:15','Cross Kids']],duas:[['18:15','19:15','Apoio ao treino'],['19:15','20:15','Cross Kids']],extra:[['19:00','20:00','Aula extra']]};
+  const b=await body(req),slots={primeira:[['18:15','19:15','Apoio ao treino']],segunda:[['19:15','20:15','Cross Kids']],duas:[['18:15','19:15','Apoio ao treino'],['19:15','20:15','Cross Kids']],extra:[['19:00','20:00','Sexta-feira / reposição']]};
   if(!b||!valDate(b.date)||!slots[b.slot])return j({error:'Data ou aula inválida'},400);
   const day=new Date(b.date+'T12:00:00Z').getUTCDay();
-  if(b.slot!=='extra'&&day!==2&&day!==4)return j({error:'Aulas regulares apenas às terças e quintas'},400);
+  if(b.slot==='extra'&&day!==5)return j({error:'O registro rápido de sexta só pode ser usado na sexta-feira'},400);
+  if(b.slot!=='extra'&&day!==2&&day!==4)return j({error:'Aulas fixas apenas às terças e quintas'},400);
   const now=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   if(b.date>now)return j({error:'Não é possível marcar uma aula futura'},400);
   let added=0;
   for(const [start,end,group] of slots[b.slot]){
-   const kind=b.slot==='extra'?'extra':'presenca';
+   const kind=b.slot==='extra'?'reposicao':'presenca';
    const existing=await env.DB.prepare("SELECT id FROM stage_entries WHERE date=? AND kind=? AND start_time=?").bind(b.date,kind,start).first();
    if(existing)continue;
    await env.DB.prepare("INSERT INTO stage_entries(id,date,kind,grp,start_time,end_time,note,actor) VALUES(?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),b.date,kind,group,start,end,'Registrado pelo professor via ponto digital','carlinhos').run();added++;

@@ -327,7 +327,7 @@ async function api(req,env){
   let added=0;
   for(const [start,end,group] of slots[b.slot]){
    const kind=b.slot==='extra'?'reposicao':'presenca';
-   const existing=await env.DB.prepare("SELECT id FROM stage_entries WHERE date=? AND kind=? AND start_time=?").bind(b.date,kind,start).first();
+   const existing=await env.DB.prepare("SELECT id FROM stage_entries WHERE date=? AND start_time=? AND end_time=?").bind(b.date,start,end).first();
    if(existing)continue;
    await env.DB.prepare("INSERT INTO stage_entries(id,date,kind,grp,start_time,end_time,note,actor) VALUES(?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),b.date,kind,group,start,end,'Registrado pelo professor via ponto digital','carlinhos').run();added++;
   }

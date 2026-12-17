@@ -91,7 +91,7 @@ function render(){
 function resumo(){
  if(state.closure){
   const h=state.closure,received=h.received,commission=h.gross-h.maraci;
-  const stagePayroll=coachPayroll(state.stage,h.internship),estimatedFromPoint=h.extras===null&&stagePayroll.records>0;
+  const stagePayroll=coachPayroll(state.stage,h.internship),estimatedFromPoint=h.status!=='fechado'&&stagePayroll.records>0;
   const extraEstimate=estimatedFromPoint?stagePayroll.extras:h.extras;
   const octoberReconciled=month==='2026-10'&&h.gross===7781&&h.maraci===2334.30&&h.carlinhos===430&&h.internship===400;
   const effectiveExtras=octoberReconciled&&extraEstimate===null?0:extraEstimate;
